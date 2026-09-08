@@ -75,6 +75,7 @@ EXTRA_COMPANIES = [
     ("Nubank", "https://nubank.com.br/carreiras/"),
     ("iFood", "https://vagas.ifood.com.br/"),
     ("MercadoLivre", "https://careers-meli.mercadolibre.com/en/positions"),
+    ("Pipefy", "https://www.pipefy.com/pt-br/carreiras"),
 ]
 
 # JS-heavy sites (SPA with no links at all in the static HTML) always use
