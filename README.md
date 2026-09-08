@@ -4,7 +4,7 @@ Search for a term (e.g. "Android") on the careers pages of companies listed at:
 
 - [yanirs/established-remote](https://github.com/yanirs/established-remote)
 - [remoteintech/remote-jobs](https://github.com/remoteintech/remote-jobs)
-- [nodesk.co/remote-companies](https://nodesk.co/remote-companies/)
+- [AfonsoFeliciano/Empresas-Brasileiras-Trabalho-Remoto](https://github.com/AfonsoFeliciano/Empresas-Brasileiras-Trabalho-Remoto)
 - Extra companies added manually (Nubank, iFood, MercadoLivre)
 
 For each job found, shows the direct link to the job (not just the general careers page).
@@ -37,8 +37,7 @@ venv/bin/python jobs-finder.py "Android" --limit 20
 ```
 
 The combined company list (from all sources) is cached for 1 day in
-`.companies_cache.json`, since fetching it takes a few minutes (mostly due
-to nodesk.co). Use `--force` to ignore the cache and fetch the list again:
+`.companies_cache.json`. Use `--force` to ignore the cache and fetch the list again:
 
 ```bash
 venv/bin/python jobs-finder.py "Android" --force
@@ -62,7 +61,7 @@ When the page exposes the job's date near the link, it shows up at the end of th
 
 ## How it works
 
-1. `fetch_companies()` fetches the combined list from all sources (established-remote's markdown README, remoteintech's frontmatter files, nodesk.co company profiles) plus the extra companies, caching the result for 1 day.
+1. `fetch_companies()` fetches the combined list from all sources (established-remote's markdown README, remoteintech's frontmatter files, Empresas-Brasileiras-Trabalho-Remoto's markdown tables) plus the extra companies, caching the result for 1 day.
 2. For each company, `find_job_links()` downloads the careers page and looks for links (`<a>`) whose text or URL contains the search term.
 3. A filter (`is_job_link`) discards links that don't look like a real job (e.g. a link to an app on the Play Store/App Store), requiring patterns like `/job`, `/career`, or known ATS domains (Greenhouse, Lever, Workday, etc).
 4. If the plain request fails with 403/timeout, or if the site is known to depend on JavaScript (e.g. MercadoLivre), the search automatically falls back to Scrapling (real browser), slower but bypasses simple blocks.
@@ -73,4 +72,3 @@ When the page exposes the job's date near the link, it shows up at the end of th
 - Sites that render the job listing entirely via JavaScript, with no links at all in the HTML (not even Scrapling can extract the real title, only generic metadata) — e.g. MercadoLivre shows a category ("Logistics") but not the job title.
 - Sites with more aggressive anti-bot blocking (WAF by IP/datacenter) remain blocked even with Scrapling — e.g. Nubank, iFood.
 - Date extraction is best-effort: it only works when the date is in the static HTML near the link, and depends on common patterns (e.g. "3 days ago", "2026-09-01").
-- nodesk.co is an SPA: listing the ~700 companies and finding each one's site requires Scrapling (real browser) on every profile, which takes a few minutes. The link obtained is sometimes the company's main site (not the direct careers page), so the search depends on that site having a job link reachable from its home page.

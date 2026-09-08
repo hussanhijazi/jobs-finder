@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Search for a term (e.g. "Android") on the careers pages of companies
-listed at https://github.com/yanirs/established-remote and
-https://github.com/remoteintech/remote-jobs."""
+listed at https://github.com/yanirs/established-remote,
+https://github.com/remoteintech/remote-jobs and
+https://github.com/AfonsoFeliciano/Empresas-Brasileiras-Trabalho-Remoto."""
 import argparse
 import json
 import logging
 import re
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -21,9 +21,9 @@ log = logging.getLogger("finder")
 ESTABLISHED_REMOTE_README = "https://raw.githubusercontent.com/yanirs/established-remote/master/README.md"
 REMOTEINTECH_TREE = "https://api.github.com/repos/remoteintech/remote-jobs/git/trees/main?recursive=1"
 REMOTEINTECH_RAW = "https://raw.githubusercontent.com/remoteintech/remote-jobs/main/{path}"
-NODESK_COMPANIES_URL = "https://nodesk.co/remote-companies/"
-NODESK_PROFILE_URL = "https://nodesk.co/remote-companies/{slug}/"
-NODESK_WORKERS = 8
+EMPRESAS_BR_README = (
+    "https://raw.githubusercontent.com/AfonsoFeliciano/Empresas-Brasileiras-Trabalho-Remoto/main/README.md"
+)
 
 CACHE_FILE = Path(__file__).parent / ".companies_cache.json"
 CACHE_TTL_SECONDS = 24 * 60 * 60
@@ -40,10 +40,9 @@ SESSION.mount("http://", _adapter)
 SESSION.mount("https://", _adapter)
 
 ROW_RE = re.compile(r"^\[([^\]]+)\]\(([^)]+)\).*?:keyboard:\s*\[Jobs\]\(([^)]+)\)", re.MULTILINE)
+EMPRESAS_BR_ROW_RE = re.compile(r"^\|\s*([^|]+?)\s*\|\s*(https?://\S+?)\s*\|", re.MULTILINE)
 CAREERS_URL_RE = re.compile(r'^careers_url:\s*(\S+)', re.MULTILINE)
 TITLE_RE = re.compile(r'^title:\s*"?([^"\n]+)"?', re.MULTILINE)
-NODESK_NAME_RE = re.compile(r'"name":"([^"]+)"')
-NODESK_URL_RE = re.compile(r'"url":"([^"]+)"')
 
 JOB_URL_PATTERNS = (
     "/job", "/career", "/position", "/vaga", "/vacanc", "/opening",
@@ -66,6 +65,11 @@ DATE_RE = re.compile("|".join(DATE_PATTERNS), re.IGNORECASE)
 def find_date(text: str) -> str | None:
     match = DATE_RE.search(text)
     return match.group(0).strip() if match else None
+
+
+def matches_term(text: str, term: str) -> bool:
+    """Whole-word match, so "go" does not hit "Golang Designer" or /categories/."""
+    return re.search(rf"(?<![a-z0-9]){re.escape(term.lower())}(?![a-z0-9])", text.lower()) is not None
 
 EXTRA_COMPANIES = [
     ("Nubank", "https://nubank.com.br/carreiras/"),
@@ -96,6 +100,16 @@ def fetch_established_remote() -> list[tuple[str, str]]:
     return companies
 
 
+def fetch_empresas_br() -> list[tuple[str, str]]:
+    log.info("empresas-br: downloading README...")
+    resp = SESSION.get(EMPRESAS_BR_README, timeout=15)
+    resp.raise_for_status()
+    companies = EMPRESAS_BR_ROW_RE.findall(resp.text)
+    companies = [(name, url) for name, url in companies if name.lower() != "empresa"]
+    log.info("empresas-br: %d companies found", len(companies))
+    return companies
+
+
 def _fetch_remoteintech_company(path: str) -> tuple[str, str] | None:
     try:
         resp = SESSION.get(REMOTEINTECH_RAW.format(path=path), timeout=10)
@@ -121,66 +135,14 @@ def fetch_remoteintech() -> list[tuple[str, str]]:
 
     companies = []
     done = 0
-    lock = threading.Lock()
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
         for result in pool.map(_fetch_remoteintech_company, paths):
-            with lock:
-                done += 1
-                if done % 100 == 0:
-                    log.info("remoteintech: %d/%d files processed", done, len(paths))
+            done += 1
+            if done % 100 == 0:
+                log.info("remoteintech: %d/%d files processed", done, len(paths))
             if result:
                 companies.append(result)
     log.info("remoteintech: %d companies with careers_url", len(companies))
-    return companies
-
-
-def _fetch_nodesk_company(slug: str) -> tuple[str, str] | None:
-    from scrapling.fetchers import StealthyFetcher
-
-    try:
-        page = StealthyFetcher.fetch(NODESK_PROFILE_URL.format(slug=slug), headless=True)
-    except Exception as exc:
-        log.warning("nodesk: failed to access %s (%s)", slug, exc)
-        return None
-    if not page.status or page.status >= 400:
-        return None
-    name_match = NODESK_NAME_RE.search(page.html_content)
-    url_match = NODESK_URL_RE.search(page.html_content)
-    if not url_match:
-        return None
-    name = name_match.group(1) if name_match else slug
-    return name, url_match.group(1).replace("\\u0026", "&")
-
-
-def fetch_nodesk() -> list[tuple[str, str]]:
-    from scrapling.fetchers import StealthyFetcher
-
-    log.info("nodesk: listing companies...")
-    try:
-        page = StealthyFetcher.fetch(NODESK_COMPANIES_URL, headless=True)
-    except Exception as exc:
-        log.warning("nodesk: failed to list companies (%s)", exc)
-        return []
-
-    slugs = set()
-    for a in page.css("a"):
-        href = a.attrib.get("href", "")
-        if href.startswith("/remote-companies/") and href not in ("/remote-companies/", "/remote-companies/new/"):
-            slugs.add(href.strip("/").split("/")[-1])
-    log.info("nodesk: %d companies found, fetching each one's site...", len(slugs))
-
-    companies = []
-    done = 0
-    lock = threading.Lock()
-    with ThreadPoolExecutor(max_workers=NODESK_WORKERS) as pool:
-        for result in pool.map(_fetch_nodesk_company, sorted(slugs)):
-            with lock:
-                done += 1
-                if done % 50 == 0:
-                    log.info("nodesk: %d/%d profiles processed", done, len(slugs))
-            if result:
-                companies.append(result)
-    log.info("nodesk: %d companies with a site", len(companies))
     return companies
 
 
@@ -200,6 +162,21 @@ def _save_cache(companies: list[tuple[str, str]]) -> None:
     CACHE_FILE.write_text(json.dumps({"timestamp": time.time(), "companies": companies}))
 
 
+def _dedupe(companies: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Keeps the first occurrence of each careers URL (scheme/www/trailing slash
+    ignored), so a company listed by several sources is only checked once."""
+    seen = set()
+    unique = []
+    for name, url in companies:
+        parsed = urlparse(url.lower())
+        key = (parsed.netloc.removeprefix("www."), parsed.path.rstrip("/"), parsed.query)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append((name, url))
+    return unique
+
+
 def fetch_companies(force: bool = False) -> list[tuple[str, str]]:
     if not force:
         cached = _load_cache()
@@ -210,23 +187,26 @@ def fetch_companies(force: bool = False) -> list[tuple[str, str]]:
     with ThreadPoolExecutor(max_workers=3) as pool:
         established_future = pool.submit(fetch_established_remote)
         remoteintech_future = pool.submit(fetch_remoteintech)
-        nodesk_future = pool.submit(fetch_nodesk)
-        companies = established_future.result() + remoteintech_future.result() + nodesk_future.result()
+        empresas_br_future = pool.submit(fetch_empresas_br)
+        companies = (
+            established_future.result() + remoteintech_future.result() + empresas_br_future.result()
+        )
     companies += EXTRA_COMPANIES
     log.info("total: %d companies combined", len(companies))
+    companies = _dedupe(companies)
+    log.info("total: %d companies after dedupe", len(companies))
     _save_cache(companies)
     return companies
 
 
 def _extract_job_links(html: str, base_url: str, term: str) -> list[tuple[str, str, str | None]]:
     soup = BeautifulSoup(html, "html.parser")
-    term_lower = term.lower()
     links = []
     seen = set()
     for a in soup.find_all("a", href=True):
         text = a.get_text(" ", strip=True)
         href = a["href"]
-        if term_lower in text.lower() or term_lower in href.lower():
+        if matches_term(text, term) or matches_term(href, term):
             full_url = urljoin(base_url, href)
             if is_job_link(full_url) and full_url not in seen:
                 seen.add(full_url)
@@ -287,7 +267,6 @@ def main() -> None:
     ok_count = 0
     error_count = 0
     done = 0
-    lock = threading.Lock()
 
     def check(company: tuple[str, str]):
         name, jobs_url = company
@@ -296,14 +275,13 @@ def main() -> None:
 
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
         for name, jobs_url, status, job_links in pool.map(check, companies):
-            with lock:
-                done += 1
-                if status == "ok":
-                    ok_count += 1
-                else:
-                    error_count += 1
-                if done % 50 == 0:
-                    log.info("progress: %d/%d pages checked", done, len(companies))
+            done += 1
+            if status == "ok":
+                ok_count += 1
+            else:
+                error_count += 1
+            if done % 50 == 0:
+                log.info("progress: %d/%d pages checked", done, len(companies))
             if job_links:
                 hits.append((name, jobs_url, job_links))
                 log.info("match: %s", name)
