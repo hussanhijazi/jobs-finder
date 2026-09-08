@@ -21,8 +21,17 @@ log = logging.getLogger("finder")
 ESTABLISHED_REMOTE_README = "https://raw.githubusercontent.com/yanirs/established-remote/master/README.md"
 REMOTEINTECH_TREE = "https://api.github.com/repos/remoteintech/remote-jobs/git/trees/main?recursive=1"
 REMOTEINTECH_RAW = "https://raw.githubusercontent.com/remoteintech/remote-jobs/main/{path}"
-EMPRESAS_BR_README = (
-    "https://raw.githubusercontent.com/AfonsoFeliciano/Empresas-Brasileiras-Trabalho-Remoto/main/README.md"
+AWESOME_REMOTE_README = (
+    "https://raw.githubusercontent.com/fireball787b/awesome-remote-companies/main/README.md"
+)
+# Sources whose README is a `| Company | URL |` markdown table.
+MARKDOWN_TABLE_SOURCES = (
+    (
+        "empresas-br",
+        "https://raw.githubusercontent.com/AfonsoFeliciano/Empresas-Brasileiras-Trabalho-Remoto/main/README.md",
+    ),
+    # Archived repo, but still the largest list of Brazilian remote companies.
+    ("remote-jobs-brazil", "https://raw.githubusercontent.com/lerrua/remote-jobs-brazil/master/README.md"),
 )
 
 CACHE_FILE = Path(__file__).parent / ".companies_cache.json"
@@ -40,7 +49,8 @@ SESSION.mount("http://", _adapter)
 SESSION.mount("https://", _adapter)
 
 ROW_RE = re.compile(r"^\[([^\]]+)\]\(([^)]+)\).*?:keyboard:\s*\[Jobs\]\(([^)]+)\)", re.MULTILINE)
-EMPRESAS_BR_ROW_RE = re.compile(r"^\|\s*([^|]+?)\s*\|\s*(https?://\S+?)\s*\|", re.MULTILINE)
+MARKDOWN_TABLE_ROW_RE = re.compile(r"^\|\s*([^|]+?)\s*\|\s*(https?://\S+?)\s*\|", re.MULTILINE)
+AWESOME_REMOTE_ROW_RE = re.compile(r"^\d+\.\s*\[([^\]]+)\]\((https?://[^)]+)\)", re.MULTILINE)
 CAREERS_URL_RE = re.compile(r'^careers_url:\s*(\S+)', re.MULTILINE)
 TITLE_RE = re.compile(r'^title:\s*"?([^"\n]+)"?', re.MULTILINE)
 
@@ -51,6 +61,18 @@ JOB_URL_PATTERNS = (
     "teamtailor.com", "breezy.hr", "jobvite.com", "myworkdayjobs.com",
 )
 EXCLUDED_HOSTS = ("play.google.com", "apps.apple.com")
+# Profile pages, not careers pages: they answer 403/999 and would only spend a
+# Scrapling browser launch each to yield nothing.
+NON_CAREERS_HOSTS = ("linkedin.com", "facebook.com", "twitter.com", "x.com", "instagram.com")
+# One host, many companies under different paths -- deduped by full URL, not host.
+SHARED_ATS_HOSTS = tuple(p for p in JOB_URL_PATTERNS if not p.startswith("/")) + (
+    "angel.co",
+    "wellfound.com",
+    "gupy.io",
+    "solides.com",
+    "indeedjobs.com",
+    "recruiterbox.com",
+)
 
 DATE_PATTERNS = (
     r"\d+\s*(?:day|hour|minute|week|month)s?\s*ago",
@@ -101,13 +123,31 @@ def fetch_established_remote() -> list[tuple[str, str]]:
     return companies
 
 
-def fetch_empresas_br() -> list[tuple[str, str]]:
-    log.info("empresas-br: downloading README...")
-    resp = SESSION.get(EMPRESAS_BR_README, timeout=15)
+def fetch_markdown_table(label: str, url: str) -> list[tuple[str, str]]:
+    """For sources whose README is a `| Company | URL |` table."""
+    log.info("%s: downloading README...", label)
+    resp = SESSION.get(url, timeout=15)
     resp.raise_for_status()
-    companies = EMPRESAS_BR_ROW_RE.findall(resp.text)
-    companies = [(name, url) for name, url in companies if name.lower() != "empresa"]
-    log.info("empresas-br: %d companies found", len(companies))
+    companies = [
+        (name, company_url)
+        for name, company_url in MARKDOWN_TABLE_ROW_RE.findall(resp.text)
+        if name.lower() not in ("empresa", "name")
+    ]
+    log.info("%s: %d companies found", label, len(companies))
+    return companies
+
+
+def fetch_awesome_remote_companies() -> list[tuple[str, str]]:
+    log.info("awesome-remote: downloading README...")
+    resp = SESSION.get(AWESOME_REMOTE_README, timeout=15)
+    resp.raise_for_status()
+    try:
+        section = resp.text.split("## Companies")[1].split("## Compare")[0]
+    except IndexError:
+        log.warning("awesome-remote: 'Companies' section not found, skipping source")
+        return []
+    companies = AWESOME_REMOTE_ROW_RE.findall(section)
+    log.info("awesome-remote: %d companies found", len(companies))
     return companies
 
 
@@ -163,14 +203,24 @@ def _save_cache(companies: list[tuple[str, str]]) -> None:
     CACHE_FILE.write_text(json.dumps({"timestamp": time.time(), "companies": companies}))
 
 
-def _dedupe(companies: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """Keeps the first occurrence of each careers URL (scheme/www/trailing slash
-    ignored), so a company listed by several sources is only checked once."""
+def _drop_repeated_hosts(companies: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Keeps the first URL seen per host, so a company listed by several sources is
+    only checked once. Sources are concatenated best-first, so the earlier entry is
+    the more specific careers URL and a later plain company site is dropped.
+
+    Shared ATS hosts are the exception: one host serves many companies under
+    different paths, so there the whole URL is the key."""
     seen = set()
     unique = []
     for name, url in companies:
         parsed = urlparse(url.lower())
-        key = (parsed.netloc.removeprefix("www."), parsed.path.rstrip("/"), parsed.query)
+        host = parsed.netloc.removeprefix("www.")
+        if not host or any(bad in host for bad in NON_CAREERS_HOSTS):
+            continue
+        if any(ats in host for ats in SHARED_ATS_HOSTS):
+            key = (host, parsed.path.rstrip("/"), parsed.query)
+        else:
+            key = host
         if key in seen:
             continue
         seen.add(key)
@@ -185,16 +235,19 @@ def fetch_companies(force: bool = False) -> list[tuple[str, str]]:
             log.info("using cache (%d companies, %s)", len(cached), CACHE_FILE)
             return cached
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=2 + len(MARKDOWN_TABLE_SOURCES)) as pool:
         established_future = pool.submit(fetch_established_remote)
         remoteintech_future = pool.submit(fetch_remoteintech)
-        empresas_br_future = pool.submit(fetch_empresas_br)
-        companies = (
-            established_future.result() + remoteintech_future.result() + empresas_br_future.result()
-        )
-    companies += EXTRA_COMPANIES
+        awesome_future = pool.submit(fetch_awesome_remote_companies)
+        table_futures = [pool.submit(fetch_markdown_table, label, url) for label, url in MARKDOWN_TABLE_SOURCES]
+        # EXTRA_COMPANIES first: hand-picked careers URLs must win the host filter
+        # below over the plain company sites the extra sources list.
+        companies = EXTRA_COMPANIES + established_future.result() + remoteintech_future.result()
+        for future in table_futures:
+            companies += future.result()
+        companies += awesome_future.result()
     log.info("total: %d companies combined", len(companies))
-    companies = _dedupe(companies)
+    companies = _drop_repeated_hosts(companies)
     log.info("total: %d companies after dedupe", len(companies))
     _save_cache(companies)
     return companies

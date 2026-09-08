@@ -5,7 +5,9 @@ Search for a term (e.g. "Android") on the careers pages of companies listed at:
 - [yanirs/established-remote](https://github.com/yanirs/established-remote)
 - [remoteintech/remote-jobs](https://github.com/remoteintech/remote-jobs)
 - [AfonsoFeliciano/Empresas-Brasileiras-Trabalho-Remoto](https://github.com/AfonsoFeliciano/Empresas-Brasileiras-Trabalho-Remoto)
-- Extra companies added manually (Nubank, iFood, MercadoLivre)
+- [lerrua/remote-jobs-brazil](https://github.com/lerrua/remote-jobs-brazil) (archived, but still the largest list of Brazilian remote companies)
+- [fireball787b/awesome-remote-companies](https://github.com/fireball787b/awesome-remote-companies)
+- Extra companies added manually (Nubank, iFood, MercadoLivre, Pipefy)
 
 For each job found, shows the direct link to the job (not just the general careers page).
 
@@ -46,9 +48,9 @@ venv/bin/python jobs-finder.py "Android" --force
 ## Output
 
 ```
-Companies checked: 689
-  OK: 650
-  Error: 39
+Companies checked: 980
+  OK: 920
+  Error: 60
 
 6 companies found with 'Android':
 
@@ -61,7 +63,7 @@ When the page exposes the job's date near the link, it shows up at the end of th
 
 ## How it works
 
-1. `fetch_companies()` fetches the combined list from all sources (established-remote's markdown README, remoteintech's frontmatter files, Empresas-Brasileiras-Trabalho-Remoto's markdown tables) plus the extra companies, caching the result for 1 day.
+1. `fetch_companies()` fetches the combined list from all sources (established-remote's markdown README, remoteintech's frontmatter files, the markdown tables of the two Brazilian lists, awesome-remote-companies' numbered list) plus the extra companies, caching the result for 1 day. `_drop_repeated_hosts()` then keeps a single URL per company: sources are concatenated best-first, so a hand-picked careers URL wins over the plain company site another source lists. Shared ATS hosts (Greenhouse, Lever, Gupy, ...) serve many companies under one host, so there the whole URL is the key; social profiles (LinkedIn etc) are dropped since they never expose job links.
 2. For each company, `find_job_links()` downloads the careers page and looks for links (`<a>`) whose text or URL contains the search term.
 3. A filter (`is_job_link`) discards links that don't look like a real job (e.g. a link to an app on the Play Store/App Store), requiring patterns like `/job`, `/career`, or known ATS domains (Greenhouse, Lever, Workday, etc).
 4. If the plain request fails with 403/timeout, or if the site is known to depend on JavaScript (e.g. MercadoLivre), the search automatically falls back to Scrapling (real browser), slower but bypasses simple blocks.
@@ -72,3 +74,4 @@ When the page exposes the job's date near the link, it shows up at the end of th
 - Sites that render the job listing entirely via JavaScript, with no links at all in the HTML (not even Scrapling can extract the real title, only generic metadata) — e.g. MercadoLivre shows a category ("Logistics") but not the job title.
 - Sites with more aggressive anti-bot blocking (WAF by IP/datacenter) remain blocked even with Scrapling — e.g. Nubank, iFood.
 - Date extraction is best-effort: it only works when the date is in the static HTML near the link, and depends on common patterns (e.g. "3 days ago", "2026-09-01").
+- The two Brazilian lists mostly point at the company's main site rather than its careers page (~176 of the 274 entries in remote-jobs-brazil). The search only finds a job there if the home page links to it directly, so these companies yield less than the sources that provide a real careers URL.
