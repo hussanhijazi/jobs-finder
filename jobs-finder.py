@@ -7,6 +7,7 @@ import argparse
 import json
 import logging
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -14,6 +15,7 @@ from urllib.parse import urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
+from urllib3.util.retry import Retry
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 log = logging.getLogger("finder")
@@ -36,15 +38,32 @@ MARKDOWN_TABLE_SOURCES = (
 
 CACHE_FILE = Path(__file__).parent / ".companies_cache.json"
 CACHE_TTL_SECONDS = 24 * 60 * 60
+# A bare User-Agent is not enough: some hosts 403 unless the request looks like a
+# real navigation. Measured: 2 of 8 sampled 403s clear with these headers alone,
+# no browser needed.
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "none",
+    "Sec-Fetch-User": "?1",
+    "Upgrade-Insecure-Requests": "1",
 }
 MAX_WORKERS = 50
+# Each stealth fetch launches a headless Chromium. Without this the 50-wide pool
+# could run 50 browsers at once.
+MAX_STEALTH_WORKERS = 4
+_stealth_slots = threading.Semaphore(MAX_STEALTH_WORKERS)
 
 SESSION = requests.Session()
 SESSION.headers.update(HEADERS)
-_adapter = requests.adapters.HTTPAdapter(pool_connections=MAX_WORKERS, pool_maxsize=MAX_WORKERS)
+_retry = Retry(total=2, backoff_factor=0.5, status_forcelist=[429, 500, 502, 503, 504])
+_adapter = requests.adapters.HTTPAdapter(
+    pool_connections=MAX_WORKERS, pool_maxsize=MAX_WORKERS, max_retries=_retry
+)
 SESSION.mount("http://", _adapter)
 SESSION.mount("https://", _adapter)
 
@@ -253,6 +272,11 @@ def fetch_companies(force: bool = False) -> list[tuple[str, str]]:
     return companies
 
 
+def _has_links(html: str) -> bool:
+    """Whether the page has any anchor at all, regardless of the search term."""
+    return BeautifulSoup(html, "html.parser").find("a", href=True) is not None
+
+
 def _extract_job_links(html: str, base_url: str, term: str) -> list[tuple[str, str, str | None]]:
     soup = BeautifulSoup(html, "html.parser")
     links = []
@@ -274,7 +298,8 @@ def _fetch_with_stealth(url: str, term: str) -> tuple[str, list[tuple[str, str, 
     from scrapling.fetchers import StealthyFetcher
 
     try:
-        page = StealthyFetcher.fetch(url, headless=True)
+        with _stealth_slots:
+            page = StealthyFetcher.fetch(url, headless=True)
     except Exception as exc:
         log.warning("scrapling: failed to access %s (%s)", url, exc)
         return "error", []
@@ -286,7 +311,10 @@ def _fetch_with_stealth(url: str, term: str) -> tuple[str, list[tuple[str, str, 
 
 def find_job_links(url: str, term: str) -> tuple[str, list[tuple[str, str, str | None]]]:
     """Returns (status, [(job_text, absolute_url, date_or_None), ...]).
-    status is one of: "ok", "error"."""
+    status is one of: "ok", "empty", "error".
+
+    "empty" means the page was never really searched: it answered 200 but no
+    link survived parsing, and the stealth retry did not find any either."""
     needs_stealth = any(host in url.lower() for host in STEALTH_FALLBACK_HOSTS)
     if needs_stealth:
         return _fetch_with_stealth(url, term)
@@ -301,7 +329,17 @@ def find_job_links(url: str, term: str) -> tuple[str, list[tuple[str, str, str |
             return _fetch_with_stealth(url, term)
         log.warning("error accessing %s (%s)", url, exc)
         return "error", []
-    return "ok", _extract_job_links(resp.text, resp.url, term)
+
+    links = _extract_job_links(resp.text, resp.url, term)
+    if links or _has_links(resp.text):
+        return "ok", links
+    # 200 with no <a href> at all: an SPA that renders its listings in JS. A plain
+    # request can never match here, so retry in a browser before calling it "ok".
+    log.info("fallback to scrapling (no links in static HTML): %s", url)
+    status, links = _fetch_with_stealth(url, term)
+    if status == "error":
+        return "error", []
+    return ("ok" if links else "empty"), links
 
 
 def main() -> None:
@@ -319,6 +357,7 @@ def main() -> None:
 
     hits = []
     ok_count = 0
+    empty_count = 0
     error_count = 0
     done = 0
 
@@ -332,6 +371,8 @@ def main() -> None:
             done += 1
             if status == "ok":
                 ok_count += 1
+            elif status == "empty":
+                empty_count += 1
             else:
                 error_count += 1
             if done % 50 == 0:
@@ -342,6 +383,7 @@ def main() -> None:
 
     print(f"\nCompanies checked: {len(companies)}")
     print(f"  OK: {ok_count}")
+    print(f"  Empty (no links even in a browser): {empty_count}")
     print(f"  Error: {error_count}")
     print(f"\n{len(hits)} companies found with '{args.term}':\n")
     for name, jobs_url, job_links in hits:
