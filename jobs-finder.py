@@ -118,6 +118,9 @@ EXTRA_COMPANIES = [
     ("MercadoLivre", "https://careers-meli.mercadolibre.com/en/positions"),
     ("Pipefy", "https://www.pipefy.com/pt-br/carreiras"),
 ]
+# Sources whose companies are Brazilian, for --br filtering.
+BR_SOURCE_LABELS = {"empresas-br", "remote-jobs-brazil"}
+BR_EXTRA_COMPANIES = {name for name, _url in EXTRA_COMPANIES}
 
 # JS-heavy sites (SPA with no links at all in the static HTML) always use
 # Scrapling. Any other site only falls back to Scrapling if the plain
@@ -222,7 +225,7 @@ def _save_cache(companies: list[tuple[str, str]]) -> None:
     CACHE_FILE.write_text(json.dumps({"timestamp": time.time(), "companies": companies}))
 
 
-def _drop_repeated_hosts(companies: list[tuple[str, str]]) -> list[tuple[str, str]]:
+def _drop_repeated_hosts(companies: list[tuple[str, str, bool]]) -> list[tuple[str, str, bool]]:
     """Keeps the first URL seen per host, so a company listed by several sources is
     only checked once. Sources are concatenated best-first, so the earlier entry is
     the more specific careers URL and a later plain company site is dropped.
@@ -231,7 +234,7 @@ def _drop_repeated_hosts(companies: list[tuple[str, str]]) -> list[tuple[str, st
     different paths, so there the whole URL is the key."""
     seen = set()
     unique = []
-    for name, url in companies:
+    for name, url, is_br in companies:
         parsed = urlparse(url.lower())
         host = parsed.netloc.removeprefix("www.")
         if not host or any(bad in host for bad in NON_CAREERS_HOSTS):
@@ -243,11 +246,11 @@ def _drop_repeated_hosts(companies: list[tuple[str, str]]) -> list[tuple[str, st
         if key in seen:
             continue
         seen.add(key)
-        unique.append((name, url))
+        unique.append((name, url, is_br))
     return unique
 
 
-def fetch_companies(force: bool = False) -> list[tuple[str, str]]:
+def fetch_companies(force: bool = False) -> list[tuple[str, str, bool]]:
     if not force:
         cached = _load_cache()
         if cached is not None:
@@ -261,10 +264,15 @@ def fetch_companies(force: bool = False) -> list[tuple[str, str]]:
         table_futures = [pool.submit(fetch_markdown_table, label, url) for label, url in MARKDOWN_TABLE_SOURCES]
         # EXTRA_COMPANIES first: hand-picked careers URLs must win the host filter
         # below over the plain company sites the extra sources list.
-        companies = EXTRA_COMPANIES + established_future.result() + remoteintech_future.result()
-        for future in table_futures:
-            companies += future.result()
-        companies += awesome_future.result()
+        extra = [(name, url, name in BR_EXTRA_COMPANIES) for name, url in EXTRA_COMPANIES]
+        companies = (
+            extra
+            + [(name, url, False) for name, url in established_future.result()]
+            + [(name, url, False) for name, url in remoteintech_future.result()]
+        )
+        for label, future in zip((label for label, _url in MARKDOWN_TABLE_SOURCES), table_futures):
+            companies += [(name, url, label in BR_SOURCE_LABELS) for name, url in future.result()]
+        companies += [(name, url, False) for name, url in awesome_future.result()]
     log.info("total: %d companies combined", len(companies))
     companies = _drop_repeated_hosts(companies)
     log.info("total: %d companies after dedupe", len(companies))
@@ -347,9 +355,14 @@ def main() -> None:
     parser.add_argument("term", help='Search term, e.g. "Android"')
     parser.add_argument("--limit", type=int, default=0, help="Limit the number of companies (0 = all)")
     parser.add_argument("--force", action="store_true", help="Ignore cache and fetch the company list again")
+    parser.add_argument("--br", action="store_true", help="Search only Brazilian companies")
     args = parser.parse_args()
 
     companies = fetch_companies(force=args.force)
+    if args.br:
+        companies = [(name, url) for name, url, is_br in companies if is_br]
+    else:
+        companies = [(name, url) for name, url, _is_br in companies]
     if args.limit:
         companies = companies[: args.limit]
 
