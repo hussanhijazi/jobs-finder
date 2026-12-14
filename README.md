@@ -8,6 +8,8 @@ Search for a term (e.g. "Android") on the careers pages of companies listed at:
 - [lerrua/remote-jobs-brazil](https://github.com/lerrua/remote-jobs-brazil) (archived, but still the largest list of Brazilian remote companies)
 - [fireball787b/awesome-remote-companies](https://github.com/fireball787b/awesome-remote-companies)
 - Extra companies added manually (Nubank, iFood, MercadoLivre, Pipefy)
+- [Rebase Jobs](https://rebasedev.com.br/jobs/) via its [API](https://rebasedev.com.br/jobs/api#api) (needs a token, see below)
+- [velrino/jobs](https://github.com/velrino/jobs/issues), a job board kept as GitHub issues (open issues only)
 
 For each job found, shows the direct link to the job (not just the general careers page).
 
@@ -26,11 +28,50 @@ On first use, install the browser dependencies:
 venv/bin/scrapling install
 ```
 
+### Rebase Jobs (optional)
+
+Rebase Jobs is a curated catalog of remote jobs that hire people living in Brazil.
+Its API needs a personal token:
+
+1. Sign in with LinkedIn and generate a token at https://rebasedev.com.br/jobs/perfil/agentes.
+2. Accept the Rebase newsletter terms at https://rebasedev.com.br/jobs/perfil/aceite (without it the token gets 403).
+3. Put it in a `.env` file at the project root (already in `.gitignore`):
+
+```bash
+echo 'REBASE_JOBS_TOKEN=your-token' > .env
+```
+
+An exported `REBASE_JOBS_TOKEN` in the shell also works and takes precedence over `.env`.
+Without the token the Rebase search is skipped. The API allows 60 calls per minute;
+each search uses one call per 50 jobs found. Rebase results are not included with `--br`,
+since the catalog lists foreign companies.
+
+The token is personal: never commit it. Revoke it or generate a new one on the same
+page where you created it. If the API refuses the token (401 invalid/revoked, 403 terms
+not accepted), the script logs the API's message and keeps the careers-page results.
+
+Rebase also offers an MCP server, for asking an AI agent about jobs instead of
+running this script. To add it to Claude Code:
+
+```bash
+claude mcp add --transport http rebase-jobs https://rebasedev.com.br/mcp
+```
+
+Full API reference: https://rebasedev.com.br/jobs/api/docs.
+
 ## Usage
 
 ```bash
 venv/bin/python jobs-finder.py "Android"
 ```
+
+Search several terms at once by separating them with commas; a job matching any of them counts:
+
+```bash
+venv/bin/python jobs-finder.py "Android, engineering manager"
+```
+
+Each term is matched as a whole phrase ("engineering manager" must appear in that order).
 
 Limit the number of companies checked (useful for a quick test):
 
@@ -45,33 +86,52 @@ The combined company list (from all sources) is cached for 1 day in
 venv/bin/python jobs-finder.py "Android" --force
 ```
 
+## Dashboard
+
+A small Flask page to start a search from the browser and open the saved reports:
+
+```bash
+venv/bin/python dashboard.py
+```
+
+Then open http://127.0.0.1:5050. The form maps to the CLI options (term, `--br`, `--limit`, `--force`); one search runs at a time, its log is shown live (also saved to `data/last-run.log`), and every `data/*.html` report is listed newest first.
+
 ## Output
 
 ```
+━━━ Summary ━━━
 Companies checked: 980
-  OK: 920
-  Error: 60
+  ✔ OK: 920
+  ○ Empty (no links even in a browser): 0
+  ✘ Error: 60
 
-6 companies found with 'Android':
+6 companies, 9 jobs found with 'Android':
 
-- Reddit (https://www.redditinc.com/careers)
-    * Senior Android Engineer, Design System Remote - United States: https://job-boards.greenhouse.io/reddit/jobs/8055374
+▸ Reddit  https://www.redditinc.com/careers
+    • Senior Android Engineer, Design System Remote - United States
+      https://job-boards.greenhouse.io/reddit/jobs/8055374
 ...
 ```
 
-When the page exposes the job's date near the link, it shows up at the end of the line in brackets, e.g. `[3 days ago]`.
+The same summary is saved as an HTML page in `data/<date>-<term>.html` (`-br` suffix with `--br`), e.g. `data/2026-12-07-android.html`; open it in a browser. The `data/` folder is gitignored.
+
+On a terminal the summary is colored; when piped or with `NO_COLOR` set it is plain text.
+When the page exposes the job's date near the link, it shows up after the title in brackets, e.g. `[3 days ago]`.
 
 ## How it works
 
 1. `fetch_companies()` fetches the combined list from all sources (established-remote's markdown README, remoteintech's frontmatter files, the markdown tables of the two Brazilian lists, awesome-remote-companies' numbered list) plus the extra companies, caching the result for 1 day. `_drop_repeated_hosts()` then keeps a single URL per company: sources are concatenated best-first, so a hand-picked careers URL wins over the plain company site another source lists. Shared ATS hosts (Greenhouse, Lever, Gupy, ...) serve many companies under one host, so there the whole URL is the key; social profiles (LinkedIn etc) are dropped since they never expose job links.
 2. For each company, `find_job_links()` downloads the careers page and looks for links (`<a>`) whose text or URL contains the search term.
 3. A filter (`is_job_link`) discards links that don't look like a real job (e.g. a link to an app on the Play Store/App Store), requiring patterns like `/job`, `/career`, or known ATS domains (Greenhouse, Lever, Workday, etc).
-4. If the plain request fails with 403/timeout, or if the site is known to depend on JavaScript (e.g. MercadoLivre), the search automatically falls back to Scrapling (real browser), slower but bypasses simple blocks.
-5. The whole process runs in parallel (`ThreadPoolExecutor`, 50 workers) to speed up the hundreds of requests.
+4. If the plain request gets a 403, the page has no links at all in its static HTML, or the site is known to depend on JavaScript (e.g. MercadoLivre), the search falls back to Scrapling (real browser, up to 8 at once, one 20s attempt), slower but bypasses simple blocks. A plain request that times out (6s) counts as an error and does not go to the browser: a dead site would only make the browser wait too.
+5. After the careers pages, `search_rebase_jobs()` queries the Rebase Jobs API (`/api/v1/jobs?q=<term>&onde=titulo`), matching the term in the job title only, and adds the results grouped by company, marked `(via Rebase Jobs)`. They don't count in the OK/Empty/Error stats.
+6. `search_velrino_jobs()` searches the open issues of velrino/jobs through the GitHub search API (`in:title`, whole-word match like the scraper), linking to the original posting found in the issue body. With `--br` it keeps only issues labeled `region:brazil`. Unauthenticated, so GitHub allows 10 searches per minute and 1000 results per search.
+7. The whole process runs in parallel (`ThreadPoolExecutor`, 100 workers; HTML parsed with lxml) to speed up the hundreds of requests.
 
 ## Known limitations
 
 - Sites that render the job listing entirely via JavaScript, with no links at all in the HTML (not even Scrapling can extract the real title, only generic metadata) — e.g. MercadoLivre shows a category ("Logistics") but not the job title.
 - Sites with more aggressive anti-bot blocking (WAF by IP/datacenter) remain blocked even with Scrapling — e.g. Nubank, iFood.
+- A job found both on a company's careers page and on Rebase Jobs shows up twice.
 - Date extraction is best-effort: it only works when the date is in the static HTML near the link, and depends on common patterns (e.g. "3 days ago", "2026-09-01").
 - The two Brazilian lists mostly point at the company's main site rather than its careers page (~176 of the 274 entries in remote-jobs-brazil). The search only finds a job there if the home page links to it directly, so these companies yield less than the sources that provide a real careers URL.

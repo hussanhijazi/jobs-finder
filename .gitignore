@@ -3,3 +3,5 @@ __pycache__/
 *.pyc
 .companies_cache.json
 .claude/
+.env
+data/

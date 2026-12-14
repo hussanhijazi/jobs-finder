@@ -2,14 +2,20 @@
 """Search for a term (e.g. "Android") on the careers pages of companies
 listed at https://github.com/yanirs/established-remote,
 https://github.com/remoteintech/remote-jobs and
-https://github.com/AfonsoFeliciano/Empresas-Brasileiras-Trabalho-Remoto."""
+https://github.com/AfonsoFeliciano/Empresas-Brasileiras-Trabalho-Remoto,
+plus the Rebase Jobs API (https://rebasedev.com.br/jobs/api) when
+REBASE_JOBS_TOKEN is set and the open issues of https://github.com/velrino/jobs."""
 import argparse
+import html
 import json
 import logging
+import os
 import re
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
@@ -36,7 +42,20 @@ MARKDOWN_TABLE_SOURCES = (
     ("remote-jobs-brazil", "https://raw.githubusercontent.com/lerrua/remote-jobs-brazil/master/README.md"),
 )
 
+# Job catalog, not a company list: searched by term through its API.
+REBASE_JOBS_API = "https://rebasedev.com.br/api/v1/jobs"
+REBASE_SUFFIX = " (via Rebase Jobs)"
+# Job board kept as GitHub issues titled "[Company] Title — Location / Mode".
+VELRINO_SEARCH_API = "https://api.github.com/search/issues"
+VELRINO_SUFFIX = " (via velrino/jobs)"
+VELRINO_TITLE_RE = re.compile(r"^\[([^\]]+)\]\s*(.+)$")
+VELRINO_APPLY_RE = re.compile(r"## Original posting and application\s+(\S+)")
+# Suffix marking a hit's source -> badge label in the HTML report.
+SOURCE_BADGES = ((REBASE_SUFFIX, "Rebase Jobs"), (VELRINO_SUFFIX, "velrino/jobs"))
+
 CACHE_FILE = Path(__file__).parent / ".companies_cache.json"
+ENV_FILE = Path(__file__).parent / ".env"
+REPORTS_DIR = Path(__file__).parent / "data"
 CACHE_TTL_SECONDS = 24 * 60 * 60
 # A bare User-Agent is not enough: some hosts 403 unless the request looks like a
 # real navigation. Measured: 2 of 8 sampled 403s clear with these headers alone,
@@ -52,10 +71,13 @@ HEADERS = {
     "Sec-Fetch-User": "?1",
     "Upgrade-Insecure-Requests": "1",
 }
-MAX_WORKERS = 50
-# Each stealth fetch launches a headless Chromium. Without this the 50-wide pool
-# could run 50 browsers at once.
-MAX_STEALTH_WORKERS = 4
+MAX_WORKERS = 100
+# Each stealth fetch launches a headless Chromium (~300 MB). Without this the
+# 100-wide pool could run 100 browsers at once.
+MAX_STEALTH_WORKERS = 8
+# Plain request timeout for careers pages: a site slower than this is not worth
+# the wait across ~1000 pages.
+PAGE_TIMEOUT_SECONDS = 6
 _stealth_slots = threading.Semaphore(MAX_STEALTH_WORKERS)
 
 SESSION = requests.Session()
@@ -108,9 +130,26 @@ def find_date(text: str) -> str | None:
     return match.group(0).strip() if match else None
 
 
+def split_terms(term: str) -> list[str]:
+    """ "Android, engineer manager" -> ["Android", "engineer manager"]."""
+    return [t.strip() for t in term.split(",") if t.strip()]
+
+
 def matches_term(text: str, term: str) -> bool:
-    """Whole-word match, so "go" does not hit "Golang Designer" or /categories/."""
-    return re.search(rf"(?<![a-z0-9]){re.escape(term.lower())}(?![a-z0-9])", text.lower()) is not None
+    """Whole-word match of any comma-separated term, so "go" does not hit
+    "Golang Designer" or /categories/."""
+    text = text.lower()
+    return any(
+        re.search(rf"(?<![a-z0-9]){re.escape(t.lower())}(?![a-z0-9])", text) is not None
+        for t in split_terms(term)
+    )
+
+
+def _add_job(by_company: dict, company: str, job: tuple[str, str, str | None]) -> None:
+    """Groups a job under its company, skipping a link another term already found."""
+    jobs = by_company.setdefault(company, [])
+    if all(link != job[1] for _text, link, _date in jobs):
+        jobs.append(job)
 
 EXTRA_COMPANIES = [
     ("Nubank", "https://nubank.com.br/carreiras/"),
@@ -282,11 +321,11 @@ def fetch_companies(force: bool = False) -> list[tuple[str, str, bool]]:
 
 def _has_links(html: str) -> bool:
     """Whether the page has any anchor at all, regardless of the search term."""
-    return BeautifulSoup(html, "html.parser").find("a", href=True) is not None
+    return BeautifulSoup(html, "lxml").find("a", href=True) is not None
 
 
 def _extract_job_links(html: str, base_url: str, term: str) -> list[tuple[str, str, str | None]]:
-    soup = BeautifulSoup(html, "html.parser")
+    soup = BeautifulSoup(html, "lxml")
     links = []
     seen = set()
     for a in soup.find_all("a", href=True):
@@ -307,7 +346,9 @@ def _fetch_with_stealth(url: str, term: str) -> tuple[str, list[tuple[str, str, 
 
     try:
         with _stealth_slots:
-            page = StealthyFetcher.fetch(url, headless=True)
+            # One attempt, 20s: Scrapling's default (3 x 30s) spent 90s on a single
+            # dead site in a 147s run. Images/fonts/CSS are not needed to read links.
+            page = StealthyFetcher.fetch(url, headless=True, retries=1, timeout=20_000, disable_resources=True)
     except Exception as exc:
         log.warning("scrapling: failed to access %s (%s)", url, exc)
         return "error", []
@@ -328,11 +369,13 @@ def find_job_links(url: str, term: str) -> tuple[str, list[tuple[str, str, str |
         return _fetch_with_stealth(url, term)
 
     try:
-        resp = SESSION.get(url, timeout=10)
+        resp = SESSION.get(url, timeout=PAGE_TIMEOUT_SECONDS)
         resp.raise_for_status()
     except requests.RequestException as exc:
         status = getattr(exc.response, "status_code", None)
-        if status == 403 or isinstance(exc, requests.Timeout):
+        # Only 403 (anti-bot) goes to the browser. A timeout means the site is down
+        # or too slow, and a browser would just wait on it longer.
+        if status == 403:
             log.info("fallback to scrapling: %s (%s)", url, exc)
             return _fetch_with_stealth(url, term)
         log.warning("error accessing %s (%s)", url, exc)
@@ -350,9 +393,233 @@ def find_job_links(url: str, term: str) -> tuple[str, list[tuple[str, str, str |
     return ("ok" if links else "empty"), links
 
 
+def search_rebase_jobs(term: str) -> list[tuple[str, str, list[tuple[str, str, str | None]]]]:
+    """Searches the Rebase Jobs catalog by title. Returns hits in main()'s format,
+    one entry per company. Never raises: a failure here must not throw away the
+    minutes-long scan of the careers pages."""
+    token = os.environ.get("REBASE_JOBS_TOKEN")
+    if not token:
+        log.info("rebase: REBASE_JOBS_TOKEN not set, skipping (get one at https://rebasedev.com.br/jobs/perfil/agentes)")
+        return []
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    by_company: dict[str, list[tuple[str, str, str | None]]] = {}
+    for single_term in split_terms(term):
+        _search_rebase_term(single_term, headers, by_company)
+    log.info("rebase: %d jobs found", sum(len(jobs) for jobs in by_company.values()))
+    return [(name + REBASE_SUFFIX, "https://rebasedev.com.br/jobs", jobs) for name, jobs in by_company.items()]
+
+
+def _search_rebase_term(term: str, headers: dict, by_company: dict) -> None:
+    page, pages = 1, 1
+    while page <= pages:
+        try:
+            resp = SESSION.get(
+                REBASE_JOBS_API,
+                params={"q": term, "onde": "titulo", "por_pagina": 50, "pagina": page},
+                headers=headers,
+                timeout=15,
+            )
+            if resp.status_code in (401, 403, 422):
+                message = resp.json().get("error", {}).get("message", resp.text)
+                if resp.status_code == 403:
+                    message += " (accept the terms at https://rebasedev.com.br/jobs/perfil/aceite)"
+                log.warning("rebase: %s %s", resp.status_code, message)
+                return
+            resp.raise_for_status()
+            body = resp.json()
+        except (requests.RequestException, ValueError) as exc:
+            log.warning("rebase: request failed (%s)", exc)
+            return
+        for job in body["data"]:
+            company = (job.get("company") or {}).get("name") or "Unknown company"
+            link = job.get("apply_url") or job["url"]
+            date = (job.get("published_at") or "")[:10] or None
+            _add_job(by_company, company, (job["title"], link, date))
+        pages = body["meta"]["paginas"]
+        page += 1
+
+
+# ANSI colors only on a real terminal, so piping to a file stays plain text.
+USE_COLOR = sys.stdout.isatty() and "NO_COLOR" not in os.environ
+
+
+def color(text: str, code: str) -> str:
+    return f"\033[{code}m{text}\033[0m" if USE_COLOR else text
+
+
+def search_velrino_jobs(term: str, br: bool) -> list[tuple[str, str, list[tuple[str, str, str | None]]]]:
+    """Searches the open issues of github.com/velrino/jobs by title. Returns hits in
+    main()'s format, one entry per company. Never raises, like search_rebase_jobs.
+    With br, keeps only issues labeled region:brazil."""
+    by_company: dict[str, list[tuple[str, str, str | None]]] = {}
+    for single_term in split_terms(term):
+        _search_velrino_term(single_term, br, by_company)
+    log.info("velrino: %d jobs found", sum(len(jobs) for jobs in by_company.values()))
+    return [(name + VELRINO_SUFFIX, "https://github.com/velrino/jobs/issues", jobs) for name, jobs in by_company.items()]
+
+
+def _search_velrino_term(term: str, br: bool, by_company: dict) -> None:
+    query = f'repo:velrino/jobs is:issue state:open in:title "{term}"'
+    if br:
+        query += " label:region:brazil"
+    # ponytail: unauthenticated search API (10 calls/min, 1000 results max); add a
+    # GITHUB_TOKEN header if a broad term ever hits that ceiling.
+    page, seen, total = 1, 0, 1
+    while seen < min(total, 1000):
+        try:
+            resp = SESSION.get(
+                VELRINO_SEARCH_API,
+                params={"q": query, "per_page": 100, "page": page},
+                headers={"Accept": "application/vnd.github+json"},
+                timeout=15,
+            )
+            resp.raise_for_status()
+            body = resp.json()
+        except (requests.RequestException, ValueError) as exc:
+            log.warning("velrino: request failed (%s)", exc)
+            return
+        items = body["items"]
+        if not items:
+            break
+        total, seen, page = body["total_count"], seen + len(items), page + 1
+        for issue in items:
+            title_match = VELRINO_TITLE_RE.match(issue["title"])
+            company, title = title_match.groups() if title_match else ("Unknown company", issue["title"])
+            # GitHub search is stemmed and fuzzy; keep the same whole-word rule as the scraper.
+            if not matches_term(title, term):
+                continue
+            apply_match = VELRINO_APPLY_RE.search(issue.get("body") or "")
+            link = apply_match.group(1) if apply_match else issue["html_url"]
+            _add_job(by_company, company, (title, link, issue["created_at"][:10]))
+
+
+def _html_link(url: str, css: str = "") -> str:
+    """Scraped hrefs are untrusted: only http(s) becomes a clickable link, so a
+    javascript: URL can't run when the report is opened."""
+    escaped = html.escape(url)
+    if urlparse(url).scheme in ("http", "https"):
+        return f'<a href="{escaped}" target="_blank" rel="noopener" class="{css}">{escaped}</a>'
+    return f'<span class="{css}">{escaped}</span>'
+
+
+def _stat_card(label: str, value: int, css: str) -> str:
+    return (
+        f'<div class="rounded-xl bg-slate-900 p-4 shadow-sm ring-1 ring-slate-800">'
+        f'<div class="text-sm text-slate-400">{label}</div>'
+        f'<div class="mt-1 text-3xl font-semibold {css}">{value}</div></div>'
+    )
+
+
+def _company_card(name: str, jobs_url: str, job_links: list) -> str:
+    badge = ""
+    for suffix, label in SOURCE_BADGES:
+        if name.endswith(suffix):
+            name = name.removesuffix(suffix)
+            badge = f'<span class="rounded-full bg-violet-500/15 px-2 py-0.5 text-xs font-medium text-violet-300">{label}</span>'
+    jobs = "".join(
+        '<li class="py-3">'
+        '<div class="flex flex-wrap items-baseline justify-between gap-2">'
+        f'<span class="font-medium text-slate-100">{html.escape(text)}</span>'
+        + (f'<span class="rounded bg-amber-500/10 px-2 py-0.5 text-xs text-amber-300">{html.escape(when)}</span>' if when else "")
+        + "</div>"
+        + _html_link(link, "mt-1 block truncate text-sm text-sky-400 hover:underline")
+        + "</li>"
+        for text, link, when in job_links
+    )
+    return (
+        '<section class="rounded-xl bg-slate-900 p-5 shadow-sm ring-1 ring-slate-800">'
+        '<header class="flex flex-wrap items-center gap-2">'
+        f'<h3 class="text-lg font-semibold text-slate-100">{html.escape(name)}</h3>{badge}'
+        f'<span class="ml-auto rounded-full bg-slate-800 px-2 py-0.5 text-xs text-slate-300">{len(job_links)} job{"s" if len(job_links) != 1 else ""}</span>'
+        "</header>"
+        + _html_link(jobs_url, "block truncate text-xs text-slate-500 hover:underline")
+        + f'<ul class="mt-2 divide-y divide-slate-800">{jobs}</ul></section>'
+    )
+
+
+def _job_matches(job: tuple[str, str, str | None], term: str) -> bool:
+    return matches_term(job[0], term) or matches_term(job[1], term)
+
+
+def _filter_jobs(hits: list, keep) -> list:
+    """Same hits, keeping only the jobs where keep(job) holds; drops emptied companies."""
+    filtered = [(name, url, [job for job in jobs if keep(job)]) for name, url, jobs in hits]
+    return [hit for hit in filtered if hit[2]]
+
+
+def _count_jobs(hits: list) -> int:
+    return sum(len(job_links) for _name, _url, job_links in hits)
+
+
+def group_by_term(term: str, hits: list) -> list[tuple[str, list]]:
+    """[(term, hits), ...] for each comma-separated term, skipping empty ones. A job
+    matching several terms shows in each; one matching none (fuzzy API search)
+    lands in "other"."""
+    terms = split_terms(term)
+    groups = [(t, _filter_jobs(hits, lambda job, t=t: _job_matches(job, t))) for t in terms]
+    groups.append(("other", _filter_jobs(hits, lambda job: not any(_job_matches(job, t) for t in terms))))
+    return [(t, group) for t, group in groups if group]
+
+
+def write_html_report(term: str, br: bool, stats: dict[str, int], hits: list, out_dir: Path = REPORTS_DIR) -> Path:
+    """Writes the summary to data/<date>-<term>[-br].html and returns the path.
+    Styled with the Tailwind CDN, so the page needs internet to look right."""
+    today = date.today().isoformat()
+    slug = re.sub(r"[^a-z0-9]+", "-", term.lower()).strip("-") or "search"
+    path = out_dir / f"{today}-{slug}{'-br' if br else ''}.html"
+    total_jobs = sum(len(job_links) for _name, _url, job_links in hits)
+    if len(split_terms(term)) > 1:
+        sections = "".join(
+            f'<h2 class="mb-4 mt-10 text-xl font-semibold text-slate-100">{html.escape(t)} '
+            f'<span class="text-base font-normal text-slate-400">({_count_jobs(group)} jobs)</span></h2>'
+            f'<div class="space-y-4">{"".join(_company_card(*hit) for hit in group)}</div>'
+            for t, group in group_by_term(term, hits)
+        )
+    else:
+        sections = f'<div class="space-y-4">{"".join(_company_card(*hit) for hit in hits)}</div>' if hits else ""
+    title = f"Jobs: {html.escape(term)}"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(f"""<!DOCTYPE html>
+<html lang="en" style="color-scheme: dark"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title} ({today})</title>
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+</head>
+<body class="bg-slate-950 text-slate-300 antialiased">
+<main class="mx-auto max-w-4xl px-4 py-10">
+<header class="mb-8">
+<h1 class="text-3xl font-bold text-slate-100">{title}</h1>
+<p class="mt-1 text-slate-400">{today}{" · Brazilian companies only" if br else ""}</p>
+</header>
+<div class="mb-10 grid grid-cols-2 gap-4 sm:grid-cols-4">
+{_stat_card("Companies checked", stats["checked"], "text-slate-100")}
+{_stat_card("✔ OK", stats["ok"], "text-emerald-400")}
+{_stat_card("○ Empty", stats["empty"], "text-amber-400")}
+{_stat_card("✘ Error", stats["error"], "text-rose-400")}
+</div>
+<h2 class="mb-4 text-xl font-semibold text-slate-100">{len(hits)} companies, {total_jobs} jobs found with '{html.escape(term)}'</h2>
+{sections or '<p class="text-slate-400">No jobs found.</p>'}
+</main>
+</body></html>
+""")
+    return path
+
+
+def load_env_file(path: Path = ENV_FILE) -> None:
+    """Minimal .env reader (KEY=value per line). A variable already set in the
+    shell wins over the file."""
+    if not path.exists():
+        return
+    for line in path.read_text().splitlines():
+        key, sep, value = line.strip().removeprefix("export ").partition("=")
+        if sep and key and not key.startswith("#"):
+            os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
+
+
 def main() -> None:
+    load_env_file()
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("term", help='Search term, e.g. "Android"')
+    parser.add_argument("term", help='Search term(s), comma-separated for any of them, e.g. "Android, engineer manager"')
     parser.add_argument("--limit", type=int, default=0, help="Limit the number of companies (0 = all)")
     parser.add_argument("--force", action="store_true", help="Ignore cache and fetch the company list again")
     parser.add_argument("--br", action="store_true", help="Search only Brazilian companies")
@@ -394,16 +661,33 @@ def main() -> None:
                 hits.append((name, jobs_url, job_links))
                 log.info("match: %s", name)
 
-    print(f"\nCompanies checked: {len(companies)}")
-    print(f"  OK: {ok_count}")
-    print(f"  Empty (no links even in a browser): {empty_count}")
-    print(f"  Error: {error_count}")
-    print(f"\n{len(hits)} companies found with '{args.term}':\n")
-    for name, jobs_url, job_links in hits:
-        print(f"- {name} ({jobs_url})")
-        for text, link, date in job_links:
-            suffix = f" [{date}]" if date else ""
-            print(f"    * {text}: {link}{suffix}")
+    # Rebase lists foreign companies hiring in Brazil, so it is not part of --br.
+    if not args.br:
+        hits += search_rebase_jobs(args.term)
+    hits += search_velrino_jobs(args.term, args.br)
+
+    print(color("\n━━━ Summary ━━━", "1"))
+    print(f"Companies checked: {color(str(len(companies)), '1')}")
+    print(f"  {color('✔ OK:', '32')} {ok_count}")
+    print(f"  {color('○ Empty (no links even in a browser):', '33')} {empty_count}")
+    print(f"  {color('✘ Error:', '31')} {error_count}")
+    total_jobs = sum(len(job_links) for _name, _url, job_links in hits)
+    print(color(f"\n{len(hits)} companies, {total_jobs} jobs found with '{args.term}':\n", "1"))
+    multi = len(split_terms(args.term)) > 1
+    for group_term, group in group_by_term(args.term, hits) if multi else [(args.term, hits)]:
+        if multi:
+            print(color(f"━━ {group_term} ({_count_jobs(group)} jobs) ━━\n", "1;35"))
+        for name, jobs_url, job_links in group:
+            print(f"{color('▸ ' + name, '1;36')}  {color(jobs_url, '2')}")
+            for text, link, date in job_links:
+                suffix = f"  {color(f'[{date}]', '33')}" if date else ""
+                print(f"    • {color(text, '1')}{suffix}")
+                print(f"      {color(link, '34')}")
+            print()
+
+    stats = {"checked": len(companies), "ok": ok_count, "empty": empty_count, "error": error_count}
+    report = write_html_report(args.term, args.br, stats, hits)
+    print(f"HTML report: {color(str(report), '1')}")
 
 
 if __name__ == "__main__":
