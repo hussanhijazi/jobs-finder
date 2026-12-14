@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+
+{% macro link(url, css) -%}
+  {% if url is http %}<a href="{{ url }}" target="_blank" rel="noopener" class="{{ css }}">{{ url }}</a>
+  {%- else %}<span class="{{ css }}">{{ url }}</span>{% endif %}
+{%- endmacro %}
+
+{% macro stat(label, value, css) -%}
+<div class="rounded-xl bg-slate-900 p-4 shadow-sm ring-1 ring-slate-800">
+  <div class="text-sm text-slate-400">{{ label }}</div>
+  <div class="mt-1 text-3xl font-semibold {{ css }}">{{ value }}</div>
+</div>
+{%- endmacro %}
+
+{% macro company_card(c) -%}
+<section class="rounded-xl bg-slate-900 p-5 shadow-sm ring-1 ring-slate-800"
+  data-company="{{ c.name|lower }}" data-source="{{ c.source }}">
+  <header class="flex flex-wrap items-center gap-2">
+    <h3 class="text-lg font-semibold text-slate-100">{{ c.name }}</h3>
+    {% if c.source != "careers" %}<span class="rounded-full bg-violet-500/15 px-2 py-0.5 text-xs font-medium text-violet-300">{{ c.source }}</span>{% endif %}
+    <span class="ml-auto rounded-full bg-slate-800 px-2 py-0.5 text-xs text-slate-300">{{ c.jobs|length }} job{{ "s" if c.jobs|length != 1 }}</span>
+  </header>
+  {{ link(c.jobs_url, "block truncate text-xs text-slate-500 hover:underline") }}
+  <ul class="mt-2 divide-y divide-slate-800">
+    {% for text, url, when in c.jobs %}
+    <li class="py-3" data-title="{{ text|lower }}">
+      <div class="flex flex-wrap items-baseline justify-between gap-2">
+        <span class="font-medium text-slate-100">{{ text }}</span>
+        {% if when %}<span class="rounded bg-amber-500/10 px-2 py-0.5 text-xs text-amber-300">{{ when }}</span>{% endif %}
+      </div>
+      {{ link(url, "mt-1 block truncate text-sm text-sky-400 hover:underline") }}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{%- endmacro %}
+
+{% block title %}Jobs: {{ term }} ({{ today }}){% endblock %}
+
+{% block body %}
+<main class="mx-auto max-w-4xl px-4 py-10">
+<header class="mb-8">
+  <h1 class="text-3xl font-bold text-slate-100">Jobs: {{ term }}</h1>
+  <p class="mt-1 text-slate-400">{{ today }}{% if br %} · Brazilian companies only{% endif %}</p>
+</header>
+<div class="mb-10 grid grid-cols-2 gap-4 sm:grid-cols-4">
+  {{ stat("Companies checked", stats.checked, "text-slate-100") }}
+  {{ stat("✔ OK", stats.ok, "text-emerald-400") }}
+  {{ stat("○ Empty", stats.empty, "text-amber-400") }}
+  {{ stat("✘ Error", stats.error, "text-rose-400") }}
+</div>
+<h2 class="mb-4 text-xl font-semibold text-slate-100">{{ companies }} companies, {{ total_jobs }} jobs found with '{{ term }}'</h2>
+
+{% if groups %}
+{% set field = "rounded-lg bg-slate-900 px-3 py-2 text-slate-100 ring-1 ring-slate-700 focus:ring-sky-500 focus:outline-none" %}
+<div class="sticky top-0 z-10 -mx-4 mb-6 flex flex-wrap items-center gap-3 bg-slate-950/90 px-4 py-3 backdrop-blur">
+  <input id="q" type="search" placeholder="Filter by job or company" aria-label="Filter by job or company" class="min-w-0 flex-1 {{ field }}">
+  <select id="source" aria-label="Source" class="{{ field }}">
+    <option value="">All sources</option>
+    <option value="careers">Careers pages</option>
+    {% for label in sources %}<option value="{{ label }}">{{ label }}</option>{% endfor %}
+  </select>
+  <span id="shown" class="text-sm text-slate-400"></span>
+</div>
+
+{% for group_term, group_jobs, cards in groups %}
+{% if group_term %}<h2 data-group class="mb-4 mt-10 text-xl font-semibold text-slate-100">{{ group_term }} <span class="text-base font-normal text-slate-400">({{ group_jobs }} jobs)</span></h2>{% endif %}
+<div class="space-y-4">
+  {% for c in cards %}{{ company_card(c) }}{% endfor %}
+</div>
+{% endfor %}
+{% else %}
+<p class="text-slate-400">No jobs found.</p>
+{% endif %}
+</main>
+
+{% if groups %}
+<script>
+// Hides jobs, then emptied company cards and term sections.
+const q = document.getElementById("q"), src = document.getElementById("source");
+function applyFilters() {
+  const needle = q.value.trim().toLowerCase();
+  let shown = 0;
+  for (const card of document.querySelectorAll("section[data-source]")) {
+    const sourceOk = !src.value || card.dataset.source === src.value;
+    const companyHit = card.dataset.company.includes(needle);
+    let visible = 0;
+    for (const li of card.querySelectorAll("li[data-title]")) {
+      li.hidden = !(sourceOk && (companyHit || li.dataset.title.includes(needle)));
+      visible += !li.hidden;
+    }
+    card.hidden = !visible;
+    shown += visible;
+  }
+  for (const h of document.querySelectorAll("h2[data-group]")) {
+    h.hidden = !h.nextElementSibling.querySelector("section:not([hidden])");
+  }
+  document.getElementById("shown").textContent = `${shown} jobs shown`;
+}
+q.addEventListener("input", applyFilters);
+src.addEventListener("change", applyFilters);
+applyFilters();
+</script>
+{% endif %}
+{% endblock %}

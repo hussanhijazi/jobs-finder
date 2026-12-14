@@ -1,19 +1,19 @@
 """Self-check for dashboard.py.
 
-Run: ./venv/bin/python test_dashboard.py
+Run from the project root: venv/bin/python -m tests.test_dashboard
 """
 import sys
 import tempfile
 from pathlib import Path
 
-import dashboard
+from jobs_finder import dashboard
 
 
 def test_build_command_flags_and_dash_term():
     cmd = dashboard.build_command("-Android", br=True, limit=5, force=True)
-    assert cmd[:3] == [sys.executable, "-u", str(dashboard.SCRIPT)]
-    assert cmd[3:] == ["--br", "--limit", "5", "--force", "--", "-Android"]
-    assert dashboard.build_command("go", br=False, limit=0, force=False)[3:] == ["--", "go"]
+    assert cmd[:4] == [sys.executable, "-u", "-m", "jobs_finder"]
+    assert cmd[4:] == ["--br", "--limit", "5", "--force", "--", "-Android"]
+    assert dashboard.build_command("go", br=False, limit=0, force=False)[4:] == ["--", "go"]
 
 
 def test_report_rejects_traversal_and_non_html():
