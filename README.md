@@ -38,7 +38,7 @@ Its API needs a personal token:
 3. Put it in a `.env` file at the project root (already in `.gitignore`):
 
 ```bash
-echo 'REBASE_JOBS_TOKEN=your-token' > .env
+echo 'REBASE_JOBS_TOKEN=your-token' >> .env
 ```
 
 An exported `REBASE_JOBS_TOKEN` in the shell also works and takes precedence over `.env`.
@@ -91,10 +91,46 @@ venv/bin/python -m jobs_finder "Android" --force
 A small Flask page to start a search from the browser and open the saved reports:
 
 ```bash
-venv/bin/python -m jobs_finder.dashboard
+make ui
 ```
 
 Then open http://127.0.0.1:5050. The form maps to the CLI options (term, `--br`, `--limit`, `--force`); one search runs at a time, its log is shown live (also saved to `data/last-run.log`), and every `data/*.html` report is listed newest first. A run shows a progress bar (stage, pages checked, elapsed time).
+
+### Location and date filters
+
+Reports opened from the dashboard also have a location filter, guessed from each job's title, URL and source:
+
+- **Hires in Brazil**: mentions Brazil, São Paulo or Latin America, comes from Rebase Jobs, or is in Portuguese.
+- **In Portuguese**: Portuguese words in the title, or a Brazilian job site (Gupy, InHire, `.com.br`).
+
+Jobs that only say "Americas" or "Global" are left out, since they may not accept Brazil.
+
+The date filter counts back from today. Many careers pages show no date: those jobs only appear
+under **Any date** and **No date**.
+
+### Adapt a CV to a job
+
+Reports opened from the dashboard show an **Adapt CV** button on each job. It reads the job
+page and selects the closest CV (Android or Engineering Manager from the title, PT or EN from
+the text; you can change it). Then AI rewrites the summary, bullets and skills, and the page shows each change before/after next to the PDF. If the job
+page can't be read, paste the description in the form.
+
+It needs one key in `.env` (restart the dashboard after adding it). Google is used when both are set:
+
+```bash
+echo 'GEMINI_API_KEY=your-key' >> .env       # https://aistudio.google.com/apikey
+echo 'OPENROUTER_API_KEY=your-key' >> .env   # https://openrouter.ai/keys
+```
+
+- The CVs come from the HTML files in `~/cv/fontes` and are drawn by its `gerar.py` (system
+  Python with Pycairo). Nothing in `~/cv` is changed; results go to `data/cvs/<company>-<job>/`
+  and are listed on the dashboard, under **Adapted CVs**, with a link to the job. The job
+  itself also gets an **Open CV** button in the reports.
+- Name and contact are not sent to the AI, but the rest of the CV is. On Gemini's free tier
+  Google may use it to improve its products.
+- Numbers, names and skills that are in no CV version are rejected, and employers, dates,
+  education and languages can't be edited. This does not catch every invented claim: review
+  the changes before sending the CV.
 
 ## Output
 
@@ -132,8 +168,10 @@ jobs_finder/
   boards.py       # Rebase Jobs and velrino/jobs
   report.py       # HTML report rendered with Jinja
   dashboard.py    # Flask dashboard
-  templates/      # base.html, report.html, dashboard.html
-tests/            # venv/bin/python -m tests.test_jobs_finder / tests.test_dashboard
+  cv.py           # adapts a CV to a job with AI
+  templates/      # base.html, report.html, dashboard.html, adapt.html
+  static/         # report.js, the button and filters the dashboard adds to reports
+tests/            # venv/bin/python -m tests.test_jobs_finder / tests.test_dashboard / tests.test_cv
 ```
 
 ## How it works

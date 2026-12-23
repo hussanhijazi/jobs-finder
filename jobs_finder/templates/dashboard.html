@@ -61,6 +61,22 @@
   </ul>
   {% else %}<p class="text-slate-400">No reports yet.</p>{% endif %}
 </section>
+
+<section class="rounded-xl bg-slate-900 p-5 ring-1 ring-slate-800">
+  <h2 class="mb-3 font-semibold text-slate-100">Adapted CVs</h2>
+  {% if cvs %}
+  <ul class="divide-y divide-slate-800">
+    {% for c in cvs %}
+    <li class="flex items-center justify-between gap-4 py-2">
+      <a href="{{ url_for('cv_pdf', name=c.name) }}" target="_blank" class="text-sky-400 hover:underline">{{ c.job }}</a>
+      {% if c.url %}<a href="{{ c.url }}" target="_blank" rel="noopener" aria-label="Job page: {{ c.job }}"
+        class="ml-auto shrink-0 rounded-lg bg-slate-800 px-3 py-1 text-sm text-slate-100 hover:bg-slate-700">Open job</a>{% endif %}
+      <span class="shrink-0 text-xs text-slate-400">{{ c.version }} · {{ c.modified }}</span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}<p class="text-slate-400">No CVs yet. Open a report and click Adapt CV on a job.</p>{% endif %}
+</section>
 </main>
 
 {% if running %}

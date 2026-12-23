@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+
+{% block title %}Adapt CV: {{ job.title }}{% endblock %}
+
+{% block body %}
+{% set field = "mt-1 w-full rounded-lg bg-slate-950 px-3 py-2 text-slate-100 ring-1 ring-slate-700 focus:ring-sky-500 focus:outline-none" %}
+<main class="mx-auto max-w-4xl px-4 py-10 space-y-8">
+<header>
+  <h1 class="text-3xl font-bold text-slate-100">Adapt CV</h1>
+  <p class="mt-1 text-slate-400">{{ job.title }}{% if job.company %} · {{ job.company }}{% endif %}</p>
+  <a href="{{ job.url }}" target="_blank" rel="noopener" class="block truncate text-sm text-sky-400 hover:underline">{{ job.url }}</a>
+</header>
+
+{% if error %}<p role="alert" class="rounded-lg bg-rose-500/10 px-4 py-2 text-rose-300">{{ error }}</p>{% endif %}
+
+{% if result %}
+<section class="rounded-xl bg-slate-900 p-5 ring-1 ring-slate-800 space-y-4">
+  <div class="flex flex-wrap items-center gap-4">
+    <h2 class="font-semibold text-slate-100">{{ result.cv }}</h2>
+    <a href="{{ url_for('cv_pdf', name=result.pdf) }}" target="_blank"
+      class="ml-auto rounded-lg bg-emerald-700 px-4 py-2 font-medium text-white hover:bg-emerald-600">Open PDF</a>
+  </div>
+  {% if result.changes %}
+  <p class="text-sm text-amber-300">Written by AI: check that every change is true before sending.</p>
+  {% for before, after in result.changes %}
+  <div class="grid gap-3 border-t border-slate-800 pt-4 text-sm sm:grid-cols-2">
+    <div><div class="text-xs text-slate-400">Before</div>{{ before }}</div>
+    <div class="text-slate-100"><div class="text-xs text-slate-400">After</div>{{ after }}</div>
+  </div>
+  {% endfor %}
+  {% else %}<p class="text-slate-400">The AI kept the original text.</p>{% endif %}
+</section>
+{% endif %}
+
+<form id="adapt" method="post" action="{{ url_for('adapt') }}" class="rounded-xl bg-slate-900 p-5 ring-1 ring-slate-800 space-y-4">
+  {% for name in ("title", "company", "url") %}<input type="hidden" name="{{ name }}" value="{{ job[name] }}">{% endfor %}
+  <label class="block"><span class="text-sm text-slate-400">CV version (closest to the job, change it if needed)</span>
+    <select name="version" class="{{ field }}">
+      {% for v in versions %}<option{% if v == job.version %} selected{% endif %}>{{ v }}</option>{% endfor %}
+    </select></label>
+  <label class="block"><span class="text-sm text-slate-400">Job description</span>
+    <textarea name="description" rows="6" class="{{ field }}">{{ job.description }}</textarea></label>
+  <p id="note" role="status" class="text-sm text-amber-300"></p>
+  <button class="rounded-lg bg-sky-600 px-4 py-2 font-medium text-white hover:bg-sky-500 disabled:opacity-40">
+    {{ "Adapt again" if result else "Adapt CV" }}</button>
+</form>
+</main>
+<script>
+const form = document.getElementById("adapt"), note = document.getElementById("note");
+const { version, description } = form.elements, button = form.querySelector("button");
+let chosenByUser = false;
+version.addEventListener("change", () => { chosenByUser = true; });
+
+// Reads the job page when there is no description yet, and selects the closest CV.
+async function readJob() {
+  button.disabled = true;
+  note.textContent = description.value ? "" : "Reading the job page…";
+  try {
+    const resp = await fetch("{{ url_for('job_details') }}", { method: "POST", body: new FormData(form) });
+    if (!resp.ok) throw new Error(resp.status);
+    const job = await resp.json();
+    description.value ||= job.description;
+    if (!chosenByUser) version.value = job.version;
+    note.textContent = description.value ? "" : "Could not read the job page. Paste the description above.";
+  } catch {
+    note.textContent = "Could not read the job page. Paste the description above.";
+  }
+  button.disabled = false;
+}
+{% if not job.version %}readJob();{% endif %}
+description.addEventListener("change", () => { if (description.value.trim()) readJob(); });
+
+form.addEventListener("submit", () => {
+  button.disabled = true;
+  button.textContent = "Adapting… (can take a minute)";
+});
+</script>
+{% endblock %}
