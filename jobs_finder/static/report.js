@@ -1,40 +1,63 @@
 // Added by the dashboard to every report it serves, old ones included.
 
-// "Adapt CV" button per job.
-for (const li of document.querySelectorAll("section li")) {
-  const link = li.querySelector("a[href]");
-  if (!link) continue;
-  const button = document.createElement("a");
-  button.href = "/adapt?" + new URLSearchParams({
-    title: li.querySelector("span").textContent,
-    company: li.closest("section").querySelector("h3").textContent,
-    url: link.href,
-  });
-  button.target = "_blank";
-  button.textContent = "Adapt CV";
-  button.className = "mt-2 inline-block rounded-lg bg-slate-800 px-3 py-1 text-sm text-slate-100 hover:bg-slate-700";
-  li.append(button);
+document.querySelector("main").prepend(Object.assign(document.createElement("a"), {
+  href: "/", textContent: "All reports and CVs", className: "mb-4 inline-block text-sm text-sky-400 hover:underline",
+}));
+
+// Same key for a job and its application form. job_key in dashboard.py has the same rule.
+function jobKey(url) {
+  const [path, ...query] = url.split("?");
+  return [path.replace(/\/+$/, "").replace(/\/(apply|application)$/, ""), ...query].join("?");
 }
 
-// Link to each CV already adapted to a job.
-async function showCvs() {
-  const cvs = await (await fetch("/cvs")).json();
-  for (const old of document.querySelectorAll("[data-cv]")) old.remove();
-  for (const li of document.querySelectorAll("section li")) {
-    for (const cv of cvs.filter((c) => c.url && c.url === li.querySelector("a[href]")?.href)) {
-      const link = document.createElement("a");
-      link.dataset.cv = "";
-      link.href = "/cvs/" + encodeURI(cv.name);
-      link.target = "_blank";
-      link.textContent = "Open CV: " + cv.version;
-      link.className = "ml-2 mt-2 inline-block rounded-lg bg-emerald-700 px-3 py-1 text-sm text-white hover:bg-emerald-600";
-      li.append(link);
+function linkButton(text, href, css) {
+  const a = document.createElement("a");
+  Object.assign(a, { textContent: text, href, target: "_blank", className: css });
+  return a;
+}
+
+// Per job: "Adapt CV", the CVs already made and "Mark as applied".
+const jobs = [];
+for (const li of document.querySelectorAll("section li")) {
+  const url = li.querySelector("a[href]")?.href;
+  if (!url) continue;
+  const actions = document.createElement("div"), applied = document.createElement("button");
+  actions.className = "actions";
+  applied.className = "btn";
+  const adapt = linkButton("Adapt CV", "/adapt?" + new URLSearchParams({
+    title: li.querySelector("span").textContent,
+    company: li.closest("section").querySelector("h3").textContent,
+    url,
+  }), "btn");
+  actions.append(adapt, applied);
+  li.append(actions);
+  applied.addEventListener("click", async () => {
+    const on = applied.ariaPressed === "true" ? "" : "1";
+    await fetch("/applied", { method: "POST", body: new URLSearchParams({ url, on }) });
+    showState();
+  });
+  jobs.push({ key: jobKey(url), actions, adapt, applied });
+}
+
+async function showState() {
+  const state = await (await fetch("/state")).json();
+  for (const { key, actions, adapt, applied } of jobs) {
+    const made = state.cvs.filter((cv) => cv.key === key).map((cv) =>
+      linkButton("Open CV: " + cv.version, "/cvs/" + encodeURI(cv.name), "btn btn-paper"));
+    // Only when they changed, so coming back from a CV keeps the focus on its button.
+    const shownCvs = [...actions.querySelectorAll(".btn-paper")];
+    if (made.map((a) => a.href).join() !== shownCvs.map((a) => a.href).join()) {
+      for (const old of shownCvs) old.remove();
+      adapt.before(...made);
     }
+    const when = state.applied[key];
+    applied.textContent = when ? "Applied " + when : "Mark as applied";
+    applied.ariaPressed = String(Boolean(when));
   }
 }
-showCvs();
+showState();
 // The CV is made in another tab: look again when the user comes back to this one.
-document.addEventListener("visibilitychange", () => { if (!document.hidden) showCvs(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) showState(); });
 
 // Location and date filters, on top of the report's own text and source filters.
 // "BR" only in capitals: "Engineering Manager (BR based only)".
@@ -71,7 +94,7 @@ function jobDate(li) {
 function select(label, options) {
   const el = document.createElement("select");
   el.setAttribute("aria-label", label);
-  el.className = "rounded-lg bg-slate-900 px-3 py-2 text-slate-100 ring-1 ring-slate-700 focus:ring-sky-500 focus:outline-none";
+  el.className = "rounded-md bg-slate-900 px-3 py-2 text-slate-100 ring-1 ring-slate-700 focus:ring-sky-500 focus:outline-none";
   el.append(...options.map(([text, value]) => new Option(text, value)));
   el.addEventListener("change", filterJobs);
   return el;
@@ -90,31 +113,51 @@ function keepDate(li) {
   return date !== null && date >= oldest;
 }
 
+const none = document.createElement("p");
+none.textContent = "No jobs match these filters. Try a longer period or all locations.";
+none.hidden = true;
+if (jobs.length) document.querySelector("main").append(none);
+
 function filterJobs() {
   const keepPlace = { br: hiresInBrazil, pt: inPortuguese }[place.value] ?? (() => true);
   // Reports from before the filter bar have no applyFilters.
   if (window.applyFilters) applyFilters();
   else for (const el of document.querySelectorAll("section li")) el.hidden = false;
   let shown = 0;
+  // A job listed by several sources shows once: the first copy that passes the filters.
+  const seen = new Set();
   for (const card of document.querySelectorAll("section")) {
     let visible = 0;
     for (const li of card.querySelectorAll("li")) {
-      li.hidden ||= !(keepPlace(li) && keepDate(li));
+      const url = li.querySelector("a[href]")?.href, key = url && jobKey(url);
+      li.hidden ||= !(keepPlace(li) && keepDate(li)) || seen.has(key);
+      if (key && !li.hidden) seen.add(key);
       visible += !li.hidden;
     }
     card.hidden = !visible;
     shown += visible;
   }
   for (const h of document.querySelectorAll("h2[data-group]")) {
-    h.hidden = !h.nextElementSibling.querySelector("section:not([hidden])");
+    const left = h.nextElementSibling.querySelectorAll("section:not([hidden]) li:not([hidden])").length;
+    h.hidden = !left;
+    const total = h.querySelector("span");
+    if (total) total.textContent = `(${left} job${left === 1 ? "" : "s"})`;
   }
+  none.hidden = shown > 0;
   const count = document.getElementById("shown");
   if (count) count.textContent = `${shown} jobs shown`;
 }
 
 const source = document.getElementById("source");
 if (source) source.after(place, age);
-else document.querySelector("section")?.parentElement.before(place, age);
+else {
+  const bar = document.createElement("div");
+  bar.className = "mb-6 flex flex-wrap gap-3";
+  bar.append(place, age);
+  document.querySelector("section")?.parentElement.before(bar);
+}
+document.getElementById("shown")?.setAttribute("role", "status");
 // Registered after the report's own listeners, so this runs last.
 for (const el of [document.getElementById("q"), source]) el?.addEventListener("input", filterJobs);
 source?.addEventListener("change", filterJobs);
+filterJobs();

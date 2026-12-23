@@ -39,6 +39,7 @@ ARGS = {"title": JOB["title"], "company": JOB["company"], "url": JOB["url"], "de
 def fake_setup(*answers):
     """Temp CV folder, a key in the environment, and a model giving these answers in order."""
     saved = cv.SOURCES_DIR, cv.CVS_DIR, cv.ask_model, cv.fetch_job_text, os.environ.get("GEMINI_API_KEY")
+    saved_applied = dashboard.APPLIED_FILE
     calls, queue = [], list(answers)
 
     def ask(messages):
@@ -47,6 +48,7 @@ def fake_setup(*answers):
 
     with tempfile.TemporaryDirectory() as tmp:
         cv.SOURCES_DIR, cv.CVS_DIR = Path(tmp) / "src", Path(tmp) / "out"
+        dashboard.APPLIED_FILE = Path(tmp) / "applied.json"
         cv.SOURCES_DIR.mkdir()
         (cv.SOURCES_DIR / "gerar.py").write_text(FAKE_GERAR)
         for role in ("Dev", "Manager"):
@@ -57,6 +59,7 @@ def fake_setup(*answers):
             yield calls
         finally:
             cv.SOURCES_DIR, cv.CVS_DIR, cv.ask_model, cv.fetch_job_text = saved[:4]
+            dashboard.APPLIED_FILE = saved_applied
             os.environ.pop("GEMINI_API_KEY")
             if saved[4] is not None:
                 os.environ["GEMINI_API_KEY"] = saved[4]
@@ -80,8 +83,7 @@ def test_adapts_and_keeps_sources():
         result = cv.adapt(**ARGS)
         assert result["pdf"] == "foo-co-android-dev/Jane Doe - Dev - EN.pdf"
         folder = (cv.CVS_DIR / result["pdf"]).parent
-        assert sorted(p.name for p in folder.iterdir()) == ["Jane Doe - Dev - EN.pdf", cv.URL_FILE]
-        assert (folder / cv.URL_FILE).read_text() == JOB["url"]
+        assert sorted(p.name for p in folder.iterdir()) == ["Jane Doe - Dev - EN.json", "Jane Doe - Dev - EN.pdf"]
         assert result["changes"][1] == ("Cut tickets by 30% with Compose.", "With Compose, cut tickets by 30%.")
         assert {p: p.read_bytes() for p in cv.SOURCES_DIR.iterdir()} == before
         sent = json.dumps(calls)
@@ -90,7 +92,7 @@ def test_adapts_and_keeps_sources():
 
 def test_rejects_invented_facts_and_locked_paragraphs():
     bad = [
-        (SUMMARY, "Developer with 15 years in Kotlin."), (SUMMARY, "Developer using Swift."),
+        (SUMMARY, "Developer with 15 years in Kotlin."), (SUMMARY, "Kotlin developer since 2020."), (SUMMARY, "Developer using Swift."),
         (SKILLS, "Kotlin • graphql"), (SKILLS, "Swift • Kotlin"),
         (LANGUAGES, "English: fluent"), (ROLES, "Developer"), (0, "John"), (SUMMARY, " "),
     ]
@@ -148,30 +150,52 @@ def test_routes():
         assert client.post("/job", data=JOB | {"description": "Você não"}).json["version"] == "Android Developer - PT"
         assert client.post("/job", data={"url": "file:///etc/passwd"}).status_code == 400
         page = client.post("/adapt", data=JOB | ARGS)
-        assert b"Kotlin developer, 10 years." in page.data and b"Open PDF" in page.data
+        assert b"Kotlin developer, 10 years." in page.data and b"Open CV" in page.data
         assert client.get("/cvs/foo-co-android-dev/Jane Doe - Dev - EN.pdf").status_code == 200
+        name = "foo-co-android-dev/Jane Doe - Dev - EN.pdf"
         home = client.get("/").text
-        assert 'href="/cvs/foo-co-android-dev/Jane%20Doe%20-%20Dev%20-%20EN.pdf"' in home and "Dev - EN ·" in home
-        assert 'href="https://foo.dev/jobs/1"' in home
-        made = client.get("/cvs").json
-        assert [(c["url"], c["version"]) for c in made] == [(JOB["url"], "Dev - EN")]
-        (cv.CVS_DIR / "foo-co-android-dev" / cv.URL_FILE).unlink()  # a CV made before the link was saved
-        assert "Open job" not in client.get("/").text
+        assert "Android &lt;Dev&gt;" in home and "Foo &amp; Co" in home and 'href="https://foo.dev/jobs/1"' in home
+        review = client.get("/adapt", query_string={"cv": name}).text
+        assert ">10</mark>" not in review and ">Kotlin</mark>" not in review and "Open CV" in review
+        assert ">posting</textarea>" in review
+        assert client.get("/adapt", query_string={"cv": "../x.pdf"}).status_code == 404
+        # Applying through the form's URL marks the same job.
+        assert list(client.post("/applied", data={"url": JOB["url"] + "/apply", "on": "1"}).json) == [JOB["url"]]
+        state = client.get("/state").json
+        assert state["cvs"] == [{"name": name, "version": "Dev - EN", "key": JOB["url"]}] and JOB["url"] in state["applied"]
+        assert "Applied 20" in client.get("/").text
+        assert client.post("/applied", data={"url": JOB["url"], "on": ""}).json == {}
         assert client.get("/cvs/../src/gerar.py").status_code == 404
         assert client.get("/cvs/..%2F..%2F.env").status_code == 404
+
+
+def test_mark_new():
+    assert cv.mark_new("Kotlin apps, since 2020.", "Apps since 2014 (Kotlin)") == [
+        ("Apps", False), ("since", False), ("2014", True), ("(Kotlin)", False)]
+
+
+def test_refuses_other_sites():
+    client = dashboard.app.test_client()
+    for path in ("/run", "/adapt", "/job", "/applied"):
+        assert client.post(path, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403, path
+    assert client.get("/state", headers={"Host": "evil.example"}).status_code == 400
+    assert client.get("/", headers={"Host": "127.0.0.1:5050"}).status_code == 200
 
 
 def test_report_gets_button_script():
     saved = dashboard.REPORTS_DIR
     with tempfile.TemporaryDirectory() as tmp:
         dashboard.REPORTS_DIR = Path(tmp)
-        (Path(tmp) / "old.html").write_text("<body><p>old report</p></body>")
+        (Path(tmp) / "old.html").write_text("<head><title>Jobs: C &amp; C++ (2026-01-02)</title></head><body><p>old report</p></body>")
         try:
             page = dashboard.app.test_client().get("/reports/old.html").text
+            assert dashboard.list_reports()[0]["term"] == "C & C++"
         finally:
             dashboard.REPORTS_DIR = saved
-    assert page == '<body><p>old report</p><script src="/static/report.js"></script></body>'
-    assert dashboard.app.test_client().get("/static/report.js").status_code == 200
+    assert '<link rel="stylesheet" href="/static/report.css"></head>' in page
+    assert '<p>old report</p><script src="/static/report.js"></script></body>' in page
+    for name in ("report.js", "report.css", "theme.css"):
+        assert dashboard.app.test_client().get(f"/static/{name}").status_code == 200
 
 
 if __name__ == "__main__":

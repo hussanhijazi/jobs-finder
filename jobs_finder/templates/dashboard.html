@@ -2,82 +2,96 @@
 
 {% block title %}jobs-finder dashboard{% endblock %}
 
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='theme.css') }}">{% endblock %}
+
 {% block body %}
-<main class="mx-auto max-w-5xl px-4 py-10 space-y-8">
+{% set field = "rounded-md bg-slate-950 px-3 py-2 text-slate-100 ring-1 ring-slate-700" %}
+<main class="mx-auto max-w-6xl px-4 py-10 space-y-10">
 <h1 class="text-3xl font-bold text-slate-100">jobs-finder</h1>
 
-{% if error %}<p class="rounded-lg bg-rose-500/10 px-4 py-2 text-rose-300">{{ error }}</p>{% endif %}
+{% if error %}<p role="alert" class="rounded-md bg-rose-500/15 px-4 py-2 text-rose-200">{{ error }}</p>{% endif %}
 
-<form method="post" action="{{ url_for('run') }}" class="rounded-xl bg-slate-900 p-5 ring-1 ring-slate-800 space-y-4">
-  <label class="block">
-    <span class="text-sm text-slate-400">Search term(s), comma-separated</span>
-    <input name="term" required placeholder="Android, engineering manager"
-      class="mt-1 w-full rounded-lg bg-slate-950 px-3 py-2 text-slate-100 ring-1 ring-slate-700 focus:ring-sky-500 focus:outline-none">
-  </label>
-  <div class="flex flex-wrap items-center gap-6">
+<form method="post" action="{{ url_for('run') }}" class="rounded-lg bg-slate-900 p-5 space-y-5">
+  <div class="flex flex-wrap items-end gap-3">
+    <label class="min-w-0 flex-1 basis-72">
+      <span class="text-slate-100">Job titles or keywords, separated by commas</span>
+      <input name="term" required placeholder="Android, engineering manager" class="mt-1 w-full text-lg {{ field }}">
+    </label>
+    <button {% if running %}disabled{% endif %} class="btn btn-paper btn-main">{{ "Searching…" if running else "Search jobs" }}</button>
+  </div>
+  <div class="flex flex-wrap items-center gap-x-6 gap-y-3">
     <label class="flex items-center gap-2"><input type="checkbox" name="br"> Brazilian companies only</label>
     <label class="flex items-center gap-2"><input type="checkbox" name="force"> Refresh company list</label>
-    <label class="flex items-center gap-2">Limit
-      <input type="number" name="limit" min="0" placeholder="all"
-        class="w-24 rounded-lg bg-slate-950 px-2 py-1 ring-1 ring-slate-700"></label>
-    <button {% if running %}disabled{% endif %}
-      class="ml-auto rounded-lg bg-sky-600 px-4 py-2 font-medium text-white hover:bg-sky-500 disabled:opacity-40">
-      {{ "Running..." if running else "Search" }}</button>
+    <label class="flex items-center gap-2">Companies to check
+      <input type="number" name="limit" min="0" placeholder="all" class="w-24 {{ field }}"></label>
   </div>
 </form>
 
-<section class="rounded-xl bg-slate-900 p-5 ring-1 ring-slate-800">
-  <h2 class="mb-2 font-semibold text-slate-100">Log
-    <span id="status" class="ml-2 rounded-full px-2 py-0.5 text-xs
-      {{ 'bg-amber-500/15 text-amber-300' if running else 'bg-slate-800 text-slate-400' }}">
-      {{ "running" if running else "idle" }}</span></h2>
-  {% if running %}
-  <div class="mb-4 space-y-2">
-    <div class="flex items-center gap-3 text-sm text-slate-300">
-      <svg class="size-4 animate-spin text-sky-400" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
-        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"/></svg>
-      <span id="stage" role="status">Starting…</span>
-      <span id="elapsed" class="ml-auto tabular-nums text-slate-500"></span>
-    </div>
-    <div class="h-2 overflow-hidden rounded-full bg-slate-800">
-      <div id="bar" class="h-full w-full animate-pulse rounded-full bg-sky-500 transition-all duration-500"></div></div>
-    <div id="counts" class="text-xs text-slate-500"></div>
+{% if running %}
+<section class="space-y-2" aria-label="Search progress">
+  <div class="flex items-center gap-3 text-slate-100">
+    <span id="stage" role="status">Starting…</span>
+    <span id="elapsed" class="ml-auto tabular-nums text-slate-400"></span>
   </div>
-  {% endif %}
-  <pre id="log" class="max-h-96 overflow-auto whitespace-pre-wrap text-xs text-slate-400">{{ log or "No run yet." }}</pre>
+  <div class="h-2 overflow-hidden rounded-full bg-slate-800">
+    <div id="bar" class="h-full w-full animate-pulse rounded-full bg-sky-500 transition-all duration-500"></div></div>
+  <div id="counts" class="text-sm text-slate-400"></div>
 </section>
+{% endif %}
 
-<section class="rounded-xl bg-slate-900 p-5 ring-1 ring-slate-800">
-  <h2 class="mb-3 font-semibold text-slate-100">Reports</h2>
-  {% if reports %}
-  <ul class="divide-y divide-slate-800">
-    {% for r in reports %}
-    <li class="flex items-center justify-between py-2">
-      <a href="{{ url_for('report', name=r.name) }}" target="_blank" class="text-sky-400 hover:underline">{{ r.name }}</a>
-      <span class="text-xs text-slate-500">{{ r.modified }} · {{ r.size_kb }} KB</span>
-    </li>
-    {% endfor %}
-  </ul>
-  {% else %}<p class="text-slate-400">No reports yet.</p>{% endif %}
-</section>
-
-<section class="rounded-xl bg-slate-900 p-5 ring-1 ring-slate-800">
-  <h2 class="mb-3 font-semibold text-slate-100">Adapted CVs</h2>
+<div class="grid gap-10 lg:grid-cols-[3fr_2fr]">
+<section class="min-w-0">
+  <h2 class="mb-3 text-xl font-semibold text-slate-100">Adapted CVs</h2>
   {% if cvs %}
-  <ul class="divide-y divide-slate-800">
+  <ul class="divide-y divide-slate-800 border-y border-slate-800">
     {% for c in cvs %}
-    <li class="flex items-center justify-between gap-4 py-2">
-      <a href="{{ url_for('cv_pdf', name=c.name) }}" target="_blank" class="text-sky-400 hover:underline">{{ c.job }}</a>
-      {% if c.url %}<a href="{{ c.url }}" target="_blank" rel="noopener" aria-label="Job page: {{ c.job }}"
-        class="ml-auto shrink-0 rounded-lg bg-slate-800 px-3 py-1 text-sm text-slate-100 hover:bg-slate-700">Open job</a>{% endif %}
-      <span class="shrink-0 text-xs text-slate-400">{{ c.version }} · {{ c.modified }}</span>
+    <li class="space-y-3 py-4">
+      <div>
+        <h3 class="font-semibold text-slate-100">{{ c.title }}</h3>
+        <p>{{ c.company }}</p>
+        <p class="text-sm text-slate-400">{{ c.version }}, made {{ c.modified }}</p>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <a href="{{ url_for('cv_pdf', name=c.name) }}" target="_blank" class="btn btn-paper">Open CV</a>
+        <a href="{{ url_for('adapt', cv=c.name) }}" target="_blank" class="btn">Review changes</a>
+        <a href="{{ c.url }}" target="_blank" rel="noopener" class="btn">Open job</a>
+        <button data-applied="{{ c.url }}" aria-pressed="{{ 'true' if c.applied else 'false' }}" class="btn">
+          {{ "Applied " ~ c.applied if c.applied else "Mark as applied" }}</button>
+      </div>
     </li>
     {% endfor %}
   </ul>
-  {% else %}<p class="text-slate-400">No CVs yet. Open a report and click Adapt CV on a job.</p>{% endif %}
+  {% else %}<p class="text-slate-400">No CVs yet. Open a report and choose Adapt CV on a job.</p>{% endif %}
 </section>
+
+<section class="min-w-0">
+  <h2 class="mb-3 text-xl font-semibold text-slate-100">Reports</h2>
+  {% if reports %}
+  <ul class="divide-y divide-slate-800 border-y border-slate-800">
+    {% for r in reports %}
+    <li class="flex flex-wrap items-baseline justify-between gap-x-4 py-3">
+      <a href="{{ url_for('report', name=r.name) }}" class="text-sky-400 hover:underline">{{ r.term }}</a>
+      <span class="text-sm text-slate-400">{{ r.modified }}</span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}<p class="text-slate-400">No reports yet. Search for a job title to make the first one.</p>{% endif %}
+</section>
+</div>
+
+<details {% if running %}open{% endif %}>
+  <summary class="cursor-pointer text-slate-400">Log of the last search</summary>
+  <pre id="log" tabindex="0" aria-label="Search log" class="mt-3 max-h-96 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-900 p-4 text-xs text-slate-300">{{ log or "No search yet." }}</pre>
+</details>
 </main>
+
+<script>
+for (const button of document.querySelectorAll("[data-applied]")) button.addEventListener("click", async () => {
+  const on = button.ariaPressed === "true" ? "" : "1";
+  await fetch("{{ url_for('set_applied') }}", { method: "POST", body: new URLSearchParams({ url: button.dataset.applied, on }) });
+  location.reload();
+});
+</script>
 
 {% if running %}
 <script>
@@ -101,7 +115,7 @@ async function poll() {
   $("bar").style.width = p.done ? `${Math.round(100 * p.done / p.total)}%` : "100%";
   $("bar").classList.toggle("animate-pulse", !p.done || p.done === p.total);
   $("counts").textContent = p.total
-    ? `${p.done}/${p.total} pages checked · ${p.matches} companies with matches` : "";
+    ? `${p.done}/${p.total} pages checked, companies with matches: ${p.matches}` : "";
 }
 
 showElapsed(); poll();

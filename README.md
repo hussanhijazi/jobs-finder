@@ -108,6 +108,11 @@ Jobs that only say "Americas" or "Global" are left out, since they may not accep
 The date filter counts back from today. Many careers pages show no date: those jobs only appear
 under **Any date** and **No date**.
 
+### Jobs already applied to
+
+**Mark as applied**, on each job of a report and on each adapted CV, saves today's date in
+`data/applied.json`. Click again to undo. The mark shows up in every report that has the same job.
+
 ### Adapt a CV to a job
 
 Reports opened from the dashboard show an **Adapt CV** button on each job. It reads the job
@@ -124,12 +129,12 @@ echo 'OPENROUTER_API_KEY=your-key' >> .env   # https://openrouter.ai/keys
 
 - The CVs come from the HTML files in `~/cv/fontes` and are drawn by its `gerar.py` (system
   Python with Pycairo). Nothing in `~/cv` is changed; results go to `data/cvs/<company>-<job>/`
-  and are listed on the dashboard, under **Adapted CVs**, with a link to the job. The job
-  itself also gets an **Open CV** button in the reports.
+  and are listed on the dashboard, under **Adapted CVs**, where the changes can be reviewed again.
+  The job itself also gets an **Open CV** button in the reports.
 - Name and contact are not sent to the AI, but the rest of the CV is. On Gemini's free tier
   Google may use it to improve its products.
-- Numbers, names and skills that are in no CV version are rejected, and employers, dates,
-  education and languages can't be edited. This does not catch every invented claim: review
+- Names and skills that are in no CV version are rejected, and so are numbers that were not in
+  the same paragraph. Employers, dates, education and languages can't be edited. This does not catch every invented claim: review
   the changes before sending the CV.
 
 ## Output
@@ -170,7 +175,8 @@ jobs_finder/
   dashboard.py    # Flask dashboard
   cv.py           # adapts a CV to a job with AI
   templates/      # base.html, report.html, dashboard.html, adapt.html
-  static/         # report.js, the button and filters the dashboard adds to reports
+  static/         # theme.css (look of all pages), report.css and report.js (look, buttons and filters
+                  # the dashboard adds to reports, old ones included)
 tests/            # venv/bin/python -m tests.test_jobs_finder / tests.test_dashboard / tests.test_cv
 ```
 
@@ -188,6 +194,6 @@ tests/            # venv/bin/python -m tests.test_jobs_finder / tests.test_dashb
 
 - Sites that render the job listing entirely via JavaScript, with no links at all in the HTML (not even Scrapling can extract the real title, only generic metadata) — e.g. MercadoLivre shows a category ("Logistics") but not the job title.
 - Sites with more aggressive anti-bot blocking (WAF by IP/datacenter) remain blocked even with Scrapling — e.g. Nubank, iFood.
-- A job found both on a company's careers page and on Rebase Jobs shows up twice.
+- A job found both on a company's careers page and on Rebase Jobs is listed twice in the terminal and in the HTML file. The dashboard shows it once, when both have the same link.
 - Date extraction is best-effort: it only works when the date is in the static HTML near the link, and depends on common patterns (e.g. "3 days ago", "2026-09-01").
 - The two Brazilian lists mostly point at the company's main site rather than its careers page (~176 of the 274 entries in remote-jobs-brazil). The search only finds a job there if the home page links to it directly, so these companies yield less than the sources that provide a real careers URL.

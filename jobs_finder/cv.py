@@ -19,7 +19,6 @@ from jobs_finder.net import SESSION
 # HTML sources of the PDFs in ~/cv/final, next to gerar.py, which draws them.
 SOURCES_DIR = Path.home() / "cv" / "fontes"
 CVS_DIR = REPORTS_DIR / "cvs"
-URL_FILE = "job-url.txt"  # next to each PDF, so the dashboard can link to the job
 
 # First key found wins. Both speak the OpenAI chat format.
 PROVIDERS = (
@@ -55,6 +54,10 @@ Rules:
 - Use only facts present in the CV versions. Never add a technology, number, employer, seniority,
   responsibility or result that is not there, even if the job requires it.
 - Keep each fact under the employer or project where it appears.
+- Never join separate facts into a new claim. A date, duration, team size or result may only be
+  said about what the CV says it about. Wrong: "Android apps since 2014 with Jetpack Compose" when
+  the CV has a 2014 project and, elsewhere, Jetpack Compose.
+- A number or year may only be used in a paragraph whose original text already has it.
 - Keep each paragraph at most as long as the original: the CV must fit on one page.
 - Skills are separated by " • " and each one must appear in the CV versions.
 - Same language and tone as the edited version. Plain text, no Markdown.
@@ -119,15 +122,15 @@ def _words(text: str) -> list[re.Match]:
 
 
 def unsupported(text: str, facts: str, is_skills: bool) -> list[str]:
-    """Numbers, names and skills in text that no CV version mentions.
-    ponytail: catches invented tools and figures, not an invented claim in plain
-    words; that is why the page shows before/after for review."""
+    """Names and skills in text that no CV version mentions.
+    ponytail: catches invented tools, not an invented claim in plain words; that is
+    why the page shows before/after for review."""
     known = {m[0].casefold() for m in _words(facts)}
     bad = []
     for m in _words(text):
         word, before = m[0], text[: m.start()].rstrip()
         starts_sentence = (not before or before[-1] in ".!?") and word[1:] == word[1:].lower()
-        if word.casefold() not in known and (word.isdigit() or (word != word.lower() and not starts_sentence)):
+        if word.casefold() not in known and word != word.lower() and not starts_sentence:
             bad.append(word)
     if is_skills:
         bad += [s for s in map(str.strip, text.split("•")) if s.casefold() not in facts.casefold()]
@@ -147,6 +150,9 @@ def apply_edits(tree: ElementTree.ElementTree, edits: list[dict], facts: str) ->
         text = " ".join(edit["text"].split()).removeprefix(BULLET)
         if not text:
             raise ValueError(f"paragraph {edit['id']} is empty")
+        # Per paragraph: a year that is true elsewhere in the CV makes a false claim here.
+        if numbers := set(re.findall(r"\d+", text)) - set(re.findall(r"\d+", block["text"])):
+            raise ValueError(f"paragraph {edit['id']} has numbers its original text does not: {', '.join(sorted(numbers))}")
         if bad := unsupported(text, facts, block["section"] in SKILLS_SECTIONS):
             raise ValueError(f"paragraph {edit['id']} mentions things that are not in the CV: {', '.join(bad)}")
         if text != block["text"]:
@@ -154,6 +160,15 @@ def apply_edits(tree: ElementTree.ElementTree, edits: list[dict], facts: str) ->
             p.text = (BULLET if p.get("class") == "bullet" else "") + text
             changes.append((block["text"], text))
     return changes
+
+
+def mark_new(before: str, after: str) -> list[tuple[str, bool]]:
+    """[(word, is_new), ...] for the words of after, to highlight what to check."""
+    def plain(word: str) -> str:
+        return word.strip(".,;:!?()•").casefold()
+
+    known = {plain(w) for w in before.split()} | {""}
+    return [(w, plain(w) not in known) for w in after.split()]
 
 
 def render(tree: ElementTree.ElementTree, pdf: Path) -> None:
@@ -278,7 +293,11 @@ def adapt(title: str, company: str, url: str, description: str, version: str) ->
             changes = apply_edits(tree, data["edits"], facts)
             pdf = CVS_DIR / slug / f"{source.stem}.pdf"
             render(tree, pdf)
-            (pdf.parent / URL_FILE).write_text(url)
+            # Kept next to the PDF: the changes can be reviewed later, even if the job page is gone.
+            pdf.with_suffix(".json").write_text(json.dumps({
+                "title": title, "company": company, "url": url, "description": description,
+                "version": version, "changes": changes,
+            }, ensure_ascii=False, indent=1))
             return {"cv": version, "changes": changes, "pdf": pdf.relative_to(CVS_DIR).as_posix()}
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             problem = f"{type(exc).__name__}: {exc}"

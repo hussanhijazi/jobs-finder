@@ -1,0 +1,77 @@
+/* Look of every page the dashboard serves. The base is the petrol blue of the CV's own
+   headings; the CV itself, and the buttons that open it, are white paper.
+   Reports saved long ago only have Tailwind classes, so their colors are changed here,
+   through Tailwind's color variables. */
+@import url("https://cdn.jsdelivr.net/npm/@fontsource-variable/schibsted-grotesk@5.3.1/index.css");
+
+:root {
+  --bg: #0c2833;
+  --panel: #12343f;
+  --line: #24505f;
+  --field: #6d98a7;
+  --muted: #a5c1cb;
+  --ink: #eef5f7;
+  --link: #93d3ea;
+  --done: #8fdcb4;
+  --paper: #ffffff;
+  --print: #1a2429;
+  --petrol: #144a61;
+  --marker: #ffe27a;
+
+  --color-slate-950: var(--bg);
+  --color-slate-900: var(--panel);
+  --color-slate-800: var(--line);
+  --color-slate-700: var(--field);
+  --color-slate-500: var(--muted);
+  --color-slate-400: var(--muted);
+  --color-slate-300: #d3e1e6;
+  --color-slate-100: var(--ink);
+  --color-sky-400: var(--link);
+  --color-sky-500: var(--link);
+  background: var(--bg);
+}
+
+body {
+  font-family: "Schibsted Grotesk Variable", system-ui, sans-serif;
+  background: var(--bg);
+}
+h1 { letter-spacing: -0.02em; text-wrap: balance; }
+:focus-visible { outline: 2px solid var(--marker); outline-offset: 2px; }
+input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--link); }
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.25rem;
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--field);
+  border-radius: 6px;
+  color: var(--ink);
+  font-size: 0.875rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.btn:hover { background: var(--line); }
+.btn-paper { background: var(--paper); border-color: var(--paper); color: var(--petrol); font-weight: 600; }
+.btn-paper:hover { background: #dcebf0; }
+.btn-main { min-height: 2.75rem; padding-inline: 1.25rem; font-size: 1rem; }
+.btn[aria-pressed="true"] { border-color: transparent; color: var(--done); font-weight: 600; }
+.btn:disabled { opacity: 0.6; cursor: default; }
+
+/* The adapted CV: "After" cells touch each other and read as one sheet of paper. */
+.sheet { width: 100%; border-collapse: collapse; }
+.sheet th { padding: 0 1.25rem 0.5rem 0; text-align: left; font-weight: 600; color: var(--ink); }
+.sheet td { width: 50%; padding: 1rem 1.5rem 1rem 0; vertical-align: top; line-height: 1.55; border-top: 1px solid var(--line); }
+.sheet th + th { padding-left: 1.5rem; }
+.sheet td + td { padding: 1rem 1.5rem; background: var(--paper); color: var(--print); border-top-color: #d5e0e4; }
+.sheet mark { padding: 0 0.1em; background: var(--marker); color: inherit; }
+
+@media (max-width: 640px) {
+  .sheet thead { position: absolute; clip-path: inset(50%); }
+  .sheet td { display: block; width: auto; padding: 0.75rem 0; }
+  .sheet td + td { margin-bottom: 1.25rem; padding: 0.75rem 1rem; }
+  .sheet td::before { content: attr(data-label); display: block; font-weight: 600; }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}

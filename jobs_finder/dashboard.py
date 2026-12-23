@@ -2,11 +2,13 @@
 reports saved in data/ and adapt a CV to a job found.
 
 Run: venv/bin/python -m jobs_finder.dashboard  ->  http://127.0.0.1:5050"""
+import json
 import re
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import date, datetime
+from html import unescape
 
 from flask import Flask, abort, redirect, render_template, request, send_from_directory, url_for
 
@@ -14,8 +16,20 @@ from jobs_finder import REPORTS_DIR, ROOT, cv
 from jobs_finder.cli import load_env_file
 
 LOG_FILE = REPORTS_DIR / "last-run.log"
+APPLIED_FILE = REPORTS_DIR / "applied.json"  # {job key: date}
 
 app = Flask(__name__)
+# Any page open in the browser can send requests to 127.0.0.1. These two checks keep other
+# sites from starting searches, spending the AI quota or reading the CVs.
+app.config["TRUSTED_HOSTS"] = ["127.0.0.1", "localhost"]
+
+
+@app.before_request
+def refuse_other_sites():
+    if request.method == "POST" and request.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin":
+        abort(403)
+
+
 # ponytail: one scan at a time in a module global; fine for a local single-user tool.
 _proc: subprocess.Popen | None = None
 _started = 0.0
@@ -45,25 +59,43 @@ def is_running() -> bool:
 def list_reports() -> list[dict]:
     files = sorted(REPORTS_DIR.glob("*.html"), key=lambda p: p.stat().st_mtime, reverse=True)
     return [
-        {"name": p.name, "modified": datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M"),
-         "size_kb": p.stat().st_size // 1024}
-        for p in files
-    ]
-
-
-def list_cvs() -> list[dict]:
-    """Adapted CVs, newest first: data/cvs/<company>-<job>/<person> - <version>.pdf"""
-    files = sorted(cv.CVS_DIR.glob("*/*.pdf"), key=lambda p: p.stat().st_mtime, reverse=True)
-
-    def job_url(pdf):
-        path = pdf.parent / cv.URL_FILE
-        return path.read_text() if path.exists() else None
-
-    return [
-        {"name": p.relative_to(cv.CVS_DIR).as_posix(), "job": p.parent.name, "version": p.stem.split(" - ", 1)[-1], "url": job_url(p),
+        {"name": p.name, "term": _report_term(p),
          "modified": datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M")}
         for p in files
     ]
+
+
+def _report_term(path) -> str:
+    """What was searched, from the page's <title>Jobs: <term> (<date>)</title>."""
+    with path.open(errors="replace") as page:
+        title = re.search(r"<title>Jobs: (.*) \(", page.read(2000))
+    term = unescape(title[1]) if title else path.stem
+    return term + " (Brazilian companies)" if path.stem.endswith("-br") else term
+
+
+def list_cvs() -> list[dict]:
+    """Adapted CVs, newest first, with what cv.adapt saved next to each PDF."""
+    files = sorted(cv.CVS_DIR.glob("*/*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    applied = load_applied()
+    made = []
+    for path in files:
+        job = json.loads(path.read_text())
+        made.append(job | {
+            "name": path.with_suffix(".pdf").relative_to(cv.CVS_DIR).as_posix(),
+            "applied": applied.get(job_key(job["url"])),
+            "modified": datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d %H:%M"),
+        })
+    return made
+
+
+def job_key(url: str) -> str:
+    """Same key for a job and its application form. static/report.js has the same rule."""
+    path, mark, query = url.partition("?")
+    return re.sub(r"/(?:apply|application)$", "", path.rstrip("/")) + mark + query
+
+
+def load_applied() -> dict[str, str]:
+    return json.loads(APPLIED_FILE.read_text()) if APPLIED_FILE.exists() else {}
 
 
 def log_tail(lines: int = 60) -> str:
@@ -124,17 +156,27 @@ def status():
 def report(name: str):
     if name not in {r["name"] for r in list_reports()}:
         abort(404)
-    # Added here, not in the report template: reports saved before this feature get the
-    # Adapt CV button and extra filters too, and one opened as a file, with no server
+    # Added here, not in the report template: reports saved long ago get the look, the
+    # Adapt CV button and the extra filters too, and one opened as a file, with no server
     # to adapt a CV, does not.
-    script = f'<script src="{url_for("static", filename="report.js")}"></script></body>'
-    return (REPORTS_DIR / name).read_text().replace("</body>", script)
+    styles = "".join(f'<link rel="stylesheet" href="/static/{css}">' for css in ("theme.css", "report.css"))
+    script = '<script src="/static/report.js"></script>'
+    html = (REPORTS_DIR / name).read_text()
+    return html.replace("</head>", styles + "</head>").replace("</body>", script + "</body>")
 
 
 @app.route("/adapt", methods=["GET", "POST"])
 def adapt():
-    """GET (the report's button) shows the form; POST calls the AI."""
-    job = {k: request.values.get(k, "").strip() for k in ("title", "company", "url", "version", "description")}
+    """GET shows the form (the report's button) or a CV already made (?cv=); POST calls the AI."""
+    fields = ("title", "company", "url", "version", "description")
+    versions = list(cv.load_sources())
+    if name := request.args.get("cv"):
+        made = next((c for c in list_cvs() if c["name"] == name), None) or abort(404)
+        result = {"cv": made["version"], "changes": made["changes"], "pdf": name}
+        return render_template(
+            "adapt.html", job={k: made[k] for k in fields}, result=result, versions=versions, mark_new=cv.mark_new
+        )
+    job = {k: request.values.get(k, "").strip() for k in fields}
     if not job["url"].startswith(("http://", "https://")):
         abort(400)
     result = error = None
@@ -143,7 +185,9 @@ def adapt():
             result = cv.adapt(**job)
         except cv.AdaptError as exc:
             error = str(exc)
-    return render_template("adapt.html", job=job, result=result, error=error, versions=list(cv.load_sources()))
+    return render_template(
+        "adapt.html", job=job, result=result, error=error, versions=versions, mark_new=cv.mark_new
+    )
 
 
 @app.post("/job")
@@ -156,9 +200,30 @@ def job_details():
     return {"description": text, "version": cv.pick_version(title, url, text)}
 
 
-@app.get("/cvs")
-def cvs():
-    return list_cvs()
+@app.get("/state")
+def state():
+    """What the reports show on each job: its CVs and when the user applied."""
+    cvs = [{"name": c["name"], "version": c["version"], "key": job_key(c["url"])} for c in list_cvs()]
+    return {"cvs": cvs, "applied": load_applied()}
+
+
+@app.post("/applied")
+def set_applied():
+    """Marks (on=1) or unmarks a job as applied to.
+    ponytail: read-change-write without a lock; fine for one user clicking."""
+    url = request.form.get("url", "")
+    if not url.startswith(("http://", "https://")):
+        abort(400)
+    applied = load_applied()
+    if request.form.get("on"):
+        applied[job_key(url)] = date.today().isoformat()
+    else:
+        applied.pop(job_key(url), None)
+    # Replaced in one step, so a crash can't leave half a file.
+    tmp = APPLIED_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(applied, indent=1))
+    tmp.replace(APPLIED_FILE)
+    return applied
 
 
 @app.get("/cvs/<path:name>")

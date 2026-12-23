@@ -1,0 +1,50 @@
+/* Reports, on top of theme.css: company on the left, its jobs on the right, one line each
+   where possible, instead of a card per company. */
+html { scroll-padding-top: 5rem; }
+main { max-width: 72rem; }
+main > header { margin-bottom: 1rem; }
+
+/* Scan numbers in one line. */
+main > .grid { display: flex; flex-wrap: wrap; gap: 0.25rem 1.5rem; margin-bottom: 1.5rem; }
+main > .grid > div { display: flex; align-items: baseline; gap: 0.4rem; padding: 0; background: none; box-shadow: none; }
+main > .grid > div > div { margin: 0; font-size: 0.875rem; color: var(--muted); }
+main > .grid > div > div + div { font-weight: 600; color: var(--ink); }
+/* Counts from before the filters and repeated jobs; the filter bar has the right one. */
+main > .grid + h2, section > header > span:last-child { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+
+.space-y-4 > section {
+  display: grid;
+  grid-template-columns: 14rem minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  column-gap: 2rem;
+  margin: 0;
+  padding: 0.875rem 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+.space-y-4 > section[hidden] { display: none; }
+section > header { position: relative; align-content: start; }
+section > header h3 { font-size: 1rem; line-height: 1.4; overflow-wrap: anywhere; }
+section > header > span { padding: 0; background: none; color: var(--muted); font-weight: 400; }
+section > header + * { grid-column: 1; }
+section > ul { grid-column: 2; grid-row: 1 / span 2; margin: -0.75rem 0; }
+
+section li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.15rem 1.5rem; padding: 0.75rem 0; border: 0; }
+section li[hidden] { display: none; }
+/* Between the visible ones: the first or last job may be hidden by a filter. */
+section li:not([hidden]) ~ li:not([hidden]) { border-top: 1px solid var(--line); }
+section li > div:first-child { justify-content: flex-start; column-gap: 0.75rem; }
+section li > div:first-child > span + span { padding: 0; background: none; color: var(--muted); }
+section li > a { margin: 0; font-size: 0.8125rem; }
+.actions { display: flex; flex-wrap: wrap; gap: 0.5rem; grid-column: 2; grid-row: 1 / span 2; align-self: center; justify-content: flex-end; }
+
+@media (max-width: 900px) {
+  .space-y-4 > section { display: block; }
+  section > ul { margin: 0; }
+  section li { display: block; }
+  .actions { justify-content: flex-start; margin-top: 0.5rem; }
+  main > .sticky { position: static; }
+  #q { flex-basis: 100%; }
+}
